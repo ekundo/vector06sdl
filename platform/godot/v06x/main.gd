@@ -225,7 +225,7 @@ func _physics_process(delta):
 	var fill = aud_cap - playback.get_frames_available()
 	aud_dbg += 1
 	if OS.has_environment("V06X_AUDLOG") and aud_dbg % 100 == 0:
-		print("AUD fill=%d (%d мс) skips=%d кадров ждут показа %d" % [fill, fill / 48, playback.get_skips(), vq.size()])
+		print("AUD fill=%d (%d мс) skips=%d" % [fill, fill / 48, playback.get_skips()])
 	if fill > AUD_HIGH:
 		return
 	_emu_tick(delta)
@@ -239,7 +239,7 @@ func _emu_tick(delta):
 	v06x.SetJoysticks(poll_joy(0), poll_joy(1))
 	
 	var buttmap = v06x.ExecuteFrame()  # buttmap is 576x288, 32bpp
-	_show_later(buttmap)
+	updateTexture(buttmap)
 	update_mouse()
 	var sound = v06x.GetSound(MIX_SAMPLERATE / Engine.target_fps)  # playback.get_frames_available())
 	update_playback(sound)
@@ -637,36 +637,7 @@ func _on_main_gui_input(event):
 	pass
 
 func update_playback(buffer : PoolVector2Array):
-	if playback.push_buffer(buffer):
-		aud_pushed += buffer.size()
-
-# Кадр -- на экран, когда до динамика дойдёт его звук (21.11.2026): звук ждёт в буфере 40-60 мс и ещё сколько-то в
-# выводе системы, картинка без этого шла раньше звука. Отсчитываем по числу отданных отсчётов: слышно сейчас
-# aud_pushed - заполнение буфера - задержка вывода. Мышь и ввод это не задерживает, только показ
-var vq = []                 # [номер первого отсчёта звука кадра, картинка]
-var aud_pushed : int = 0
-const OUT_LAT_DEFAULT = 0.025   # Godot 3 на маке задержку вывода не сообщает: его буфер микшера 15 мс и CoreAudio
-func _show_later(b):
-	if ftl_mode or playback == null or aud_cap == 0:
-		vq.clear()
-		updateTexture(b)
-		return
-	vq.append([aud_pushed, b])
-	while vq.size() > 12:
-		updateTexture(vq.pop_front()[1])
-
-func _process(delta):
-	if vq.empty() or playback == null:
-		return
-	var lat = AudioServer.get_output_latency()
-	if lat <= 0.0:
-		lat = OUT_LAT_DEFAULT
-	var heard = aud_pushed - (aud_cap - playback.get_frames_available()) - int(lat * MIX_SAMPLERATE)
-	var show = null
-	while vq.size() > 0 and vq[0][0] <= heard:
-		show = vq.pop_front()[1]
-	if show != null:
-		updateTexture(show)
+	playback.push_buffer(buffer)
 
 func save_state():
 	var state = v06x.ExportState()
