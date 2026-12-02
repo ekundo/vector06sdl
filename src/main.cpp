@@ -302,7 +302,10 @@ int main(int argc, char ** argv)
                     }
                     fclose(o);
                 }
+                snprintf(name, sizeof name, "%s/vga%06d.idx", Options.vga_dump.c_str(), f);   // индексы цветов 256x256
+                if (FILE * o = fopen(name, "wb")) { fwrite(idx, 1, sizeof idx, o); fclose(o); }
                 printf("vga %d: mode %d ready %u shown %u busyviol %u/%u\n", f, g_vga.mode, g_vga.n_ready, g_vga.n_shown, g_vga.viol_bytes, g_vga.viol_frames);
+                fflush(stdout);
             };
         }
     }
