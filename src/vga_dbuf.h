@@ -48,6 +48,11 @@ struct VgaDbuf {
     uint64_t busy_from = 0;
 
     const uint8_t * ram = nullptr;   // Memory::buffer(): основное ОЗУ 0..FFFF (видео -- 8000h..FFFFh)
+    // Второй холст (слой блиттера, VGA-DBUF-BLIT.md ред. 2, режимы 3Fh,4/5/7): 256x256 точек по 4 разряда цвета и
+    // маска; при показе кадра VGA точка с маской берётся из холста. Пока пуст: сюда встанет общее с ESP ядро блиттера на C
+    uint8_t layer[256 * 256] = {};   // индекс цвета 0..15
+    uint8_t layer_mask[256 * 256] = {};
+    bool layer_on = false;
 
     uint64_t vga_period() const { return (uint64_t)CPU_HZ / (uint64_t)hz; }
 
@@ -164,6 +169,10 @@ struct VgaDbuf {
                 for (int b = 7; b >= 0; --b)
                     *idx++ = (uint8_t)(((p0 >> b) & 1) << 3 | ((p1 >> b) & 1) << 2 | ((p2 >> b) & 1) << 1 | ((p3 >> b) & 1));
             }
+        }
+        if (layer_on) {                              // сведение со слоем блиттера
+            idx -= 256 * 256;
+            for (int i = 0; i < 256 * 256; ++i) if (layer_mask[i]) idx[i] = layer[i] & 15;
         }
     }
 };
