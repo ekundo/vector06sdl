@@ -18,6 +18,7 @@ struct _options
     std::string combolite_music; // ComboLite: папка дорожек проигрывателя PCM (порт 3Ch)
     bool combolite_vga;         // ComboLite rev5: двойной буфер VGA, порт 3Fh (vga_dbuf.h)
     int vga_hz;                 // кадры VGA платы, Гц
+    bool vga_exact;             // картинка VGA по строкам, как у платы
     std::string vga_dump;       // каталог: кадры VGA платы (PPM) раз в vga_dump_every кадров машины
     int vga_dump_every;
     int max_frame;
