@@ -283,7 +283,7 @@ int main(int argc, char ** argv)
 
     // ComboLite rev5: двойной буфер VGA (порт 3Fh, vga_dbuf.h). Картинка VGA платы -- кадры PPM в --vga-dump
     if (Options.combolite_vga) {
-        g_vga.present = true; g_vga.hz = Options.vga_hz; g_vga.exact = Options.vga_exact; g_vga.ram = memory.buffer();
+        g_vga.present = true; g_vga.blitter = Options.combolite_blit; g_vga.hz = Options.vga_hz; g_vga.exact = Options.vga_exact; g_vga.ram = memory.buffer();
         if (Options.vga_dump.length()) {
             auto prev = board.hooks.device_frame;
             board.hooks.device_frame = [prev]() {

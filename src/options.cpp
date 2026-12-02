@@ -25,6 +25,7 @@ _options Options =
     .combolite_poll_us = 10000,
     .combolite_trace = false,
     .combolite_vga = false,
+    .combolite_blit = false,
     .vga_hz = 60,
     .vga_exact = false,
     .vga_dump = "",
@@ -83,6 +84,7 @@ void options(int argc, char ** argv)
         ("combolite-trace", "ComboLite: print bytes sent from the ESP to the Vector, per frame")
         ("combolite-music", po::value<std::string>(), "ComboLite: folder of PCM player tracks, port 3Ch (default $COMBOLITE_MUSIC or ~/Music/ComboLite)")
         ("combolite-vga", "ComboLite rev5: VGA double buffer at port 3Fh (IN 3Fh = 5xh); without it IN 3Fh = FFh")
+        ("combolite-blit", "ComboLite rev5: with --combolite-vga, the ESP blitter too (IN 3Fh bit g); off by default")
         ("vga-hz", po::value<int>(), "ComboLite rev5: VGA frame rate, Hz (default 60)")
         ("vga-exact", "ComboLite rev5: VGA picture row by row as the board copies it (default: snapshot at OUT, writes while busy are counted)")
         ("vga-dump", po::value<std::string>(), "ComboLite rev5: write the board's VGA picture (PPM 256x256) to this folder")
@@ -205,6 +207,7 @@ void options(int argc, char ** argv)
         if (vm.count("combolite-music"))
             Options.combolite_music = vm["combolite-music"].as<std::string>();
         Options.combolite_vga = vm.count("combolite-vga") > 0;
+        Options.combolite_blit = vm.count("combolite-blit") > 0;
         if (vm.count("vga-hz")) Options.vga_hz = vm["vga-hz"].as<int>();
         Options.vga_exact = vm.count("vga-exact") > 0;
         if (vm.count("vga-dump")) Options.vga_dump = vm["vga-dump"].as<std::string>();

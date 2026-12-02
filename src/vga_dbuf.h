@@ -62,8 +62,9 @@ struct VgaDbuf {
     uint64_t busy_from = 0;          // начало «занято» + 1 (0 -- не стоит)
 
     const uint8_t * ram = nullptr;   // Memory::buffer(): основное ОЗУ 0..FFFF (видео -- 8000h..FFFFh)
-    // Блиттер (раздел 3): ядро и модель ESP. blitter = false -- ESP без блиттера (g = 0)
-    bool blitter = true;
+    // Блиттер (раздел 3): ядро и модель ESP. По умолчанию выключен (g = 0, плата -- чистый двойной буфер); включают
+    // явно: V06X_BLIT=1, --combolite-blit (нативный), v_blit_cfg(0, 1) (ядро Node)
+    bool blitter = false;
     BlitHost blit;
     bool blit_setup = false;
     bool layer_on = false;           // разряд 2 последней записи (и ESP жива)
@@ -71,10 +72,11 @@ struct VgaDbuf {
     bool lsnap_on[2] = {false, false};
     uint8_t llive[256 * BLIT_ROW_BYTES];     // без буфера: показываемая страница в момент render
 
-    // квазидиск: страница p (0..7) = bytes[(p + 1) << 16 | адрес] в раскладке Memory::tobank
+    // квазидиск: страница p (0..7) = bytes[(p + 1) << 16 | адрес] в раскладке Memory::tobank; страница 8
+    // (BLIT_PAGE_VRAM, кольцо в зеркале) -- основное ОЗУ, то есть зеркало видеоОЗУ
     static uint32_t kd_idx(int p, uint16_t a)
     {
-        uint32_t x = ((uint32_t)(p + 1) << 16) | a;
+        uint32_t x = p == BLIT_PAGE_VRAM ? a : (((uint32_t)(p + 1) << 16) | a);
         return (x & 0xf8000) | ((x << 2) & 0x7ffc) | ((x >> 13) & 3);
     }
     void setup_blit()

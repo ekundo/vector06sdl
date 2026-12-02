@@ -114,24 +114,35 @@ static uint8_t src_at(src_t * s, int32_t off)
 
 static uint16_t ring_avail(const blit_ctx * c)
 {
-    return (uint16_t)((c->wp + BLIT_RING_DATA - c->rp) % BLIT_RING_DATA);
+    return (uint16_t)((c->wp + c->ring_len - c->rp) % c->ring_len);
 }
 
-/* n байт кольца с позиции rp (без сдвига) */
+/* n байт кольца с позиции rp (без сдвига). В квазидиске -- подряд за заголовком; в зеркале видеоОЗУ -- 128
+ * столбиков по n байт: смещение i -- кусок s = i / n (план s / 32, колонка s % 32), строка r0 + i % n, адрес
+ * 8000h + план * 2000h + колонка * 100h + строка = (80h + s) << 8 | строка; чтение режется по столбикам */
 static void ring_peek(blit_ctx * c, uint8_t * buf, uint32_t n)
 {
     uint32_t pos = c->rp;
     while (n) {
-        uint32_t k = BLIT_RING_DATA - pos;
-        if (k > n) k = n;
-        kd_read(c, c->page, (uint16_t)(c->base + BLIT_RING_HDR + pos), k, buf);
-        buf += k; n -= k; pos = (pos + k) % BLIT_RING_DATA;
+        uint32_t k;
+        if (c->vn) {
+            uint32_t s = pos / c->vn, row = (uint32_t)(c->vr0 + pos % c->vn) & 0xff;
+            k = c->vn - pos % c->vn;
+            if (k > 256 - row) k = 256 - row;        /* выбор: строка r0 + i mod n -- по модулю 256 в колонке */
+            if (k > n) k = n;
+            c->io.kd_read(c->io.user, BLIT_PAGE_VRAM, (uint16_t)((0x80 + s) << 8 | row), (uint16_t)k, buf);
+        } else {
+            k = c->ring_len - pos;
+            if (k > n) k = n;
+            kd_read(c, c->page, (uint16_t)(c->base + BLIT_RING_HDR + pos), k, buf);
+        }
+        buf += k; n -= k; pos = (pos + k) % c->ring_len;
     }
 }
 
 static void ring_skip(blit_ctx * c, uint32_t n)
 {
-    c->rp = (uint16_t)((c->rp + n) % BLIT_RING_DATA);
+    c->rp = (uint16_t)((c->rp + n) % c->ring_len);
     c->cost_ns += (uint64_t)c->cost.ring_byte * n;
     c->st.ring_bytes += n;
 }
@@ -159,7 +170,7 @@ static int read_wp(blit_ctx * c)
     if (i == 8) return 0;
     {
         uint16_t wp = (uint16_t)(a[0] | a[1] << 8);
-        if (wp >= BLIT_RING_DATA) { set_err(c, BLIT_E_RING); c->halted = 1; return 0; }
+        if (wp >= c->ring_len) { set_err(c, BLIT_E_RING); c->halted = 1; return 0; }
         c->wp = wp;
     }
     return 1;
@@ -505,6 +516,7 @@ static void draw(blit_ctx * c, tgt_t * t, const sview * s, const sview * m, int 
         for (i = 0; i < wpx; ++i) {
             int tx = dx + i, si;
             uint8_t v;
+            if (tx < 0) continue;                  /* X_NEG: левее холста */
             if (tx >= t->w) break;
             if (!clip_ok(t->clip, tx, ty)) continue;
             si = (f & BLIT_F_MIRROR) ? wpx - 1 - i : i;
@@ -753,6 +765,7 @@ static int exec(blit_ctx * c)
         const blit_res * sr;
         if (f & (BLIT_F_ZTEST | BLIT_F_ZWRITE)) d = b[k++];
         if (f & BLIT_F_MASK) m = b[k++];
+        if (f & BLIT_F_XNEG) dx -= 256;
         if (r >= BLIT_NRES || !c->res[r].px) return BLIT_E_RES;
         if (!cols_ok(w)) return BLIT_E_SIZE;
         sr = &c->res[r];
@@ -773,6 +786,7 @@ static int exec(blit_ctx * c)
         sview s;
         if (f & (BLIT_F_ZTEST | BLIT_F_ZWRITE)) d = b[k++];
         if (f & BLIT_F_MASK) m = b[k++];
+        if (f & BLIT_F_XNEG) dx -= 256;
         if (b[1] > 7) return BLIT_E_SIZE;
         if (!cols_ok(w)) return BLIT_E_SIZE;
         if (!fmt_ok(fmt, 0)) return BLIT_E_FMT;
@@ -1025,6 +1039,7 @@ int blit_init(blit_ctx * c, const blit_io * io, const blit_cfg * cfg)
                 cfg->cost.row_out)) c->cost = cfg->cost;
     else blit_default_cost(&c->cost);
     c->win_page = -1;
+    c->ring_len = BLIT_RING_DATA;
     c->dst = 0xff;
     c->cur_s = 0xff;
     full_clip(c->cv_clip, 256, 256);
@@ -1075,6 +1090,12 @@ void blit_mbox(blit_ctx * c, uint8_t v)
         c->page = c->pend_page;
         c->base = (uint16_t)((v & 15) << 12);
         c->rp = c->rp_hdr = c->wp = 0;
+        {   /* кольцо в зеркале видеоОЗУ: r0 и n из заголовка (байты 10, 11), программа пишет их до INIT */
+            uint8_t rv[2];
+            kd_read(c, c->pend_page, (uint16_t)(((v & 15) << 12) + BLIT_H_VR0), 2, rv);
+            c->vr0 = rv[0]; c->vn = rv[1];
+            c->ring_len = (uint16_t)(c->vn ? 128u * c->vn : BLIT_RING_DATA);
+        }
         c->err = 0; c->halted = 0; c->active = 1;
         c->win_page = -1;
         hdr_write(c, BLIT_H_RP, h, 5);
