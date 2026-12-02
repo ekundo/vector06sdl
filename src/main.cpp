@@ -4,6 +4,7 @@
 
 #include "memory.h"
 #include "vio.h"
+#include "vga_dbuf.h"
 #include "tv.h"
 #include "board.h"
 #include "emulator.h"
@@ -278,6 +279,32 @@ int main(int argc, char ** argv)
         io.combo.clock = []() -> size_t { return board.get_cycles(); };
         io.enable_combolite();
         board.hooks.device_frame = []() { io.combo.frame(board.get_frame_no()); };
+    }
+
+    // ComboLite rev5: двойной буфер VGA (порт 3Fh, vga_dbuf.h). Картинка VGA платы -- кадры PPM в --vga-dump
+    if (Options.combolite_vga) {
+        g_vga.present = true; g_vga.hz = Options.vga_hz; g_vga.ram = memory.buffer();
+        if (Options.vga_dump.length()) {
+            auto prev = board.hooks.device_frame;
+            board.hooks.device_frame = [prev]() {
+                if (prev) prev();
+                int f = board.get_frame_no();
+                if (Options.vga_dump_every <= 0 || f % Options.vga_dump_every) return;
+                static uint8_t idx[256 * 256];
+                g_vga.render(idx);
+                char name[1024]; snprintf(name, sizeof name, "%s/vga%06d.ppm", Options.vga_dump.c_str(), f);
+                if (FILE * o = fopen(name, "wb")) {
+                    fprintf(o, "P6\n256 256\n255\n");
+                    for (int i = 0; i < 256 * 256; ++i) {
+                        uint8_t w = io.combo.rawpal[idx[i]];       // байт палитры Вектора: BBGGGRRR
+                        uint8_t rgb[3] = { (uint8_t)((w & 7) * 255 / 7), (uint8_t)((w >> 3 & 7) * 255 / 7), (uint8_t)((w >> 6) * 255 / 3) };
+                        fwrite(rgb, 1, 3, o);
+                    }
+                    fclose(o);
+                }
+                printf("vga %d: mode %d ready %u shown %u busyviol %u/%u\n", f, g_vga.mode, g_vga.n_ready, g_vga.n_shown, g_vga.viol_bytes, g_vga.viol_frames);
+            };
+        }
     }
 
     // V06X_STATE: снимок состояния (save_state оболочки Godot, сброс записи F8: state_start.bin) -- прогон с него

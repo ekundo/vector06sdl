@@ -10,6 +10,7 @@
 #include "fd1793.h"
 #include "hdd.h"
 #include "combolite.h"
+#include "vga_dbuf.h"
 #include "i8080.h"
 #include "wav.h"
 #include "mouse.h"
@@ -194,6 +195,9 @@ public:
             case 0x3c:                                   // ComboLite rev5: почта проигрывателя PCM
                 result = this->combo.pcm_in();
                 break;
+            case 0x3f:                                   // ComboLite rev5: двойной буфер VGA (vga_dbuf.h)
+                result = g_vga.in();
+                break;
             case 0xd4:
                 result = this->mouse.read();
                 break;
@@ -214,6 +218,10 @@ public:
     void output(int port, int w8) {
         if (this->onwrite) {
             this->onwrite((uint32_t)port, (uint8_t)w8);
+        }
+        if (port == 0x3f) {                          // двойной буфер VGA: «кадр готов» -- в момент OUT
+            g_vga.out(w8);
+            return;
         }
         if (port == 0xd4) {
             // no raster timing for the mouse: the next IN must see the register

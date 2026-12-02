@@ -24,6 +24,10 @@ _options Options =
     .combolite = false,
     .combolite_poll_us = 10000,
     .combolite_trace = false,
+    .combolite_vga = false,
+    .vga_hz = 60,
+    .vga_dump = "",
+    .vga_dump_every = 50,
     .max_frame = -1,
     .vsync = false,
 #if defined(__ANDROID__) || defined(__GODOT__)
@@ -77,6 +81,10 @@ void options(int argc, char ** argv)
         ("combolite-poll-us", po::value<int>(), "ComboLite: ESP polls the channel every N us of Vector time (default 10000, as on the board; 0 = on every port access)")
         ("combolite-trace", "ComboLite: print bytes sent from the ESP to the Vector, per frame")
         ("combolite-music", po::value<std::string>(), "ComboLite: folder of PCM player tracks, port 3Ch (default $COMBOLITE_MUSIC or ~/Music/ComboLite)")
+        ("combolite-vga", "ComboLite rev5: VGA double buffer at port 3Fh (IN 3Fh = 5xh); without it IN 3Fh = FFh")
+        ("vga-hz", po::value<int>(), "ComboLite rev5: VGA frame rate, Hz (default 60)")
+        ("vga-dump", po::value<std::string>(), "ComboLite rev5: write the board's VGA picture (PPM 256x256) to this folder")
+        ("vga-dump-every", po::value<int>(), "ComboLite rev5: VGA picture every N Vector frames (default 50)")
         ("log", po::value<std::string>(), "fdc,audio,video print debug info from systems")
         ("autostart", "autostart based on RUS/LAT blinkage")
         ("max-frame", po::value<int>(), "run emulation for this many frames then exit")
@@ -194,6 +202,10 @@ void options(int argc, char ** argv)
         Options.combolite_trace = vm.count("combolite-trace") > 0;
         if (vm.count("combolite-music"))
             Options.combolite_music = vm["combolite-music"].as<std::string>();
+        Options.combolite_vga = vm.count("combolite-vga") > 0;
+        if (vm.count("vga-hz")) Options.vga_hz = vm["vga-hz"].as<int>();
+        if (vm.count("vga-dump")) Options.vga_dump = vm["vga-dump"].as<std::string>();
+        if (vm.count("vga-dump-every")) Options.vga_dump_every = vm["vga-dump-every"].as<int>();
         if (vm.count("hdd")) {
             Options.hddfile = vm["hdd"].as<std::string>();
         }
