@@ -1,0 +1,1112 @@
+/* Блиттер платы ComboLite rev5 (ESP): эталонное ядро. Описание -- blit_core.h, спецификация -- VGA-DBUF-BLIT.md
+ * ред. 3, раздел 3. Выборы там, где спецификация молчит, помечены «выбор:» и собраны в README.md.
+ */
+#include "blit_core.h"
+#include <string.h>
+
+#define T_BIT     0x80               /* точка прозрачна */
+#define F_RAW     0x100              /* внутренний флаг рисования: байт как есть (COPY) */
+
+/* ------------------------------------------------------------------ память */
+
+static void cache_drop(blit_ctx * c, blit_cache_ent * e)
+{
+    if (e->used && e->data) {
+        c->io.mem_free(c->io.user, e->data, e->size);
+        c->mem_used -= e->size;
+    }
+    memset(e, 0, sizeof *e);
+}
+
+/* выбросить самую старую запись кэша; 0 -- нечего */
+static int cache_evict_one(blit_ctx * c)
+{
+    blit_cache_ent * old = 0;
+    uint32_t i;
+    for (i = 0; i < c->cache_slots; ++i) {
+        blit_cache_ent * e = &c->cache[i];
+        if (e->used && (!old || (uint32_t)(c->lru_clock - e->lru) > (uint32_t)(c->lru_clock - old->lru))) old = e;
+    }
+    if (!old) return 0;
+    cache_drop(c, old);
+    ++c->st.cache_evict;
+    return 1;
+}
+
+static void * xalloc(blit_ctx * c, uint32_t size)
+{
+    void * p;
+    if (!size) size = 1;
+    p = c->io.mem_alloc(c->io.user, size);
+    while (!p && c->cache && cache_evict_one(c)) p = c->io.mem_alloc(c->io.user, size);
+    if (!p) return 0;
+    memset(p, 0, size);
+    c->mem_used += size;
+    if (c->mem_used > c->mem_peak) c->mem_peak = c->mem_used;
+    return p;
+}
+
+static void xfree(blit_ctx * c, void * p, uint32_t size)
+{
+    if (!p) return;
+    if (!size) size = 1;
+    c->io.mem_free(c->io.user, p, size);
+    c->mem_used -= size;
+}
+
+/* ------------------------------------------------------------------ квазидиск и кольцо */
+
+static void kd_read(blit_ctx * c, int page, uint16_t addr, uint32_t len, uint8_t * buf)
+{
+    while (len) {
+        uint32_t n = 0x10000u - addr;
+        if (n > len) n = len;
+        c->io.kd_read(c->io.user, page, addr, (uint16_t)n, buf);
+        buf += n; len -= n; addr = (uint16_t)(addr + n);
+    }
+}
+
+static void hdr_write(blit_ctx * c, int off, const uint8_t * b, int n)
+{
+    c->io.kd_write(c->io.user, c->page, (uint16_t)(c->base + off), (uint16_t)n, b);
+}
+
+static void set_err(blit_ctx * c, int code)
+{
+    ++c->st.errors;
+    if (c->err) return;
+    c->err = (uint8_t)code;
+    if (c->active) { uint8_t b = c->err; hdr_write(c, BLIT_H_ERR, &b, 1); }
+}
+
+/* байт квазидиска через окно 256 байт; блоки {p, A15} копятся в rd_blocks (для сброса кэша) */
+static uint8_t kd_byte(blit_ctx * c, int page, uint16_t a)
+{
+    uint16_t w = a & 0xff00;
+    if (c->win_page != page || c->win_addr != w) {
+        c->io.kd_read(c->io.user, page, w, 256, c->win);
+        c->win_page = page; c->win_addr = w;
+        c->cost_ns += (uint64_t)c->cost.kd_byte * 256;
+        c->st.kd_bytes += 256;
+    }
+    c->rd_blocks |= (uint16_t)(1u << (page * 2 + (a >> 15)));
+    return c->win[a & 0xff];
+}
+
+/* источник байтов картинки: квазидиск (страница, база; адрес по модулю 10000h) или буфер */
+typedef struct src_t {
+    blit_ctx * c;
+    int kd, page;
+    uint16_t base;
+    const uint8_t * mem;
+    uint32_t len;
+    int bad;
+} src_t;
+
+static uint8_t src_at(src_t * s, int32_t off)
+{
+    if (!s->kd) {
+        if (off < 0 || (uint32_t)off >= s->len) { s->bad = 1; return 0; }
+        return s->mem[off];
+    }
+    return kd_byte(s->c, s->page, (uint16_t)(s->base + off));
+}
+
+static uint16_t ring_avail(const blit_ctx * c)
+{
+    return (uint16_t)((c->wp + BLIT_RING_DATA - c->rp) % BLIT_RING_DATA);
+}
+
+/* n байт кольца с позиции rp (без сдвига) */
+static void ring_peek(blit_ctx * c, uint8_t * buf, uint32_t n)
+{
+    uint32_t pos = c->rp;
+    while (n) {
+        uint32_t k = BLIT_RING_DATA - pos;
+        if (k > n) k = n;
+        kd_read(c, c->page, (uint16_t)(c->base + BLIT_RING_HDR + pos), k, buf);
+        buf += k; n -= k; pos = (pos + k) % BLIT_RING_DATA;
+    }
+}
+
+static void ring_skip(blit_ctx * c, uint32_t n)
+{
+    c->rp = (uint16_t)((c->rp + n) % BLIT_RING_DATA);
+    c->cost_ns += (uint64_t)c->cost.ring_byte * n;
+    c->st.ring_bytes += n;
+}
+
+static void rp_flush(blit_ctx * c)
+{
+    if (c->rp != c->rp_hdr) {
+        uint8_t b[2] = { (uint8_t)c->rp, (uint8_t)(c->rp >> 8) };
+        hdr_write(c, BLIT_H_RP, b, 2);
+        c->rp_hdr = c->rp;
+    }
+}
+
+/* указатель записи: читается, пока два чтения подряд не совпадут; 0 -- не удалось или он плохой */
+static int read_wp(blit_ctx * c)
+{
+    uint8_t a[2], b[2];
+    int i;
+    kd_read(c, c->page, (uint16_t)(c->base + BLIT_H_WP), 2, a);
+    for (i = 0; i < 8; ++i) {
+        kd_read(c, c->page, (uint16_t)(c->base + BLIT_H_WP), 2, b);
+        if (a[0] == b[0] && a[1] == b[1]) break;
+        a[0] = b[0]; a[1] = b[1];
+    }
+    if (i == 8) return 0;
+    {
+        uint16_t wp = (uint16_t)(a[0] | a[1] << 8);
+        if (wp >= BLIT_RING_DATA) { set_err(c, BLIT_E_RING); c->halted = 1; return 0; }
+        c->wp = wp;
+    }
+    return 1;
+}
+
+/* ------------------------------------------------------------------ форматы */
+
+static uint32_t rows_of(uint8_t h) { return h ? h : 256; }
+
+/* размер данных формата 0..4 (для fmt 4 -- наибольший), 0 -- формат неизвестен */
+static uint32_t fmt_size(int fmt, uint32_t w, uint32_t h)
+{
+    switch (fmt) {
+    case 0: return 0x6000 + w * 0x100;
+    case 1: return w * h * 5;
+    case 2: case 3: return w * h * 4;
+    case 4: return w * (2 + h * 4);
+    case 8: return 2 + 256 * 64;
+    }
+    return 0;
+}
+
+static uint8_t px_of(uint8_t p0, uint8_t p1, uint8_t p2, uint8_t p3, int b)
+{
+    return (uint8_t)(((p0 >> b) & 1) << 3 | ((p1 >> b) & 1) << 2 | ((p2 >> b) & 1) << 1 | ((p3 >> b) & 1));
+}
+
+/* картинку формата 0..4 из s -- в точки out[j * w * 8 + i] (разряд 7 -- прозрачно по формату) */
+static int decode(src_t * s, int fmt, uint32_t w, uint32_t h, uint8_t * out)
+{
+    uint32_t W = w * 8, c, j;
+    int b, p;
+    switch (fmt) {
+    case 0: {   /* видеопамять: план p по p*2000h, колонка c по c*100h, строка j -- младший байт (lo - j) */
+        int lo = s->base & 0xff;
+        for (c = 0; c < w; ++c)
+            for (j = 0; j < h; ++j) {
+                uint8_t pl[4];
+                int32_t o = (int32_t)(c * 0x100) + (int32_t)(((lo - (int)j) & 0xff) - lo);
+                for (p = 0; p < 4; ++p) pl[p] = src_at(s, o + p * 0x2000);
+                for (b = 7; b >= 0; --b) out[j * W + c * 8 + (7 - b)] = px_of(pl[0], pl[1], pl[2], pl[3], b);
+            }
+        break;
+    }
+    case 1:     /* по колонкам, ячейка: маска (1 -- прозрачно), P0..P3 */
+        for (c = 0; c < w; ++c)
+            for (j = 0; j < h; ++j) {
+                int32_t o = (int32_t)((c * h + j) * 5);
+                uint8_t m = src_at(s, o), p0 = src_at(s, o + 1), p1 = src_at(s, o + 2), p2 = src_at(s, o + 3),
+                        p3 = src_at(s, o + 4);
+                for (b = 7; b >= 0; --b)
+                    out[j * W + c * 8 + (7 - b)] = (uint8_t)(px_of(p0, p1, p2, p3, b) | (((m >> b) & 1) ? T_BIT : 0));
+            }
+        break;
+    case 2:     /* по колонкам, ячейка P0..P3, цвет 0 прозрачен */
+        for (c = 0; c < w; ++c)
+            for (j = 0; j < h; ++j) {
+                int32_t o = (int32_t)((c * h + j) * 4);
+                uint8_t p0 = src_at(s, o), p1 = src_at(s, o + 1), p2 = src_at(s, o + 2), p3 = src_at(s, o + 3);
+                for (b = 7; b >= 0; --b) {
+                    uint8_t v = px_of(p0, p1, p2, p3, b);
+                    out[j * W + c * 8 + (7 - b)] = (uint8_t)(v | (v ? 0 : T_BIT));
+                }
+            }
+        break;
+    case 3:     /* по колонкам, план за планом */
+        for (c = 0; c < w; ++c)
+            for (j = 0; j < h; ++j) {
+                int32_t o = (int32_t)(c * 4 * h + j);
+                uint8_t p0 = src_at(s, o), p1 = src_at(s, o + (int32_t)h), p2 = src_at(s, o + 2 * (int32_t)h),
+                        p3 = src_at(s, o + 3 * (int32_t)h);
+                for (b = 7; b >= 0; --b) out[j * W + c * 8 + (7 - b)] = px_of(p0, p1, p2, p3, b);
+            }
+        break;
+    case 4: {   /* на колонку (первая строка, число строк) + ячейки P0..P3, цвет 0 прозрачен; вне строк -- прозрачно */
+        int32_t pos = 0;
+        memset(out, T_BIT, W * h);
+        for (c = 0; c < w; ++c) {
+            uint32_t r0 = src_at(s, pos), n = src_at(s, pos + 1), k;
+            pos += 2;
+            if (r0 + n > h) return BLIT_E_FMT;
+            for (k = 0; k < n; ++k, pos += 4) {
+                uint8_t p0 = src_at(s, pos), p1 = src_at(s, pos + 1), p2 = src_at(s, pos + 2), p3 = src_at(s, pos + 3);
+                for (b = 7; b >= 0; --b) {
+                    uint8_t v = px_of(p0, p1, p2, p3, b);
+                    out[(r0 + k) * W + c * 8 + (7 - b)] = (uint8_t)(v | (v ? 0 : T_BIT));
+                }
+            }
+        }
+        break;
+    }
+    default:
+        return BLIT_E_FMT;
+    }
+    return s->bad ? BLIT_E_FMT : 0;
+}
+
+/* ZX0 v2 (прямой порядок, как tools/zx0): из s в out[cap]; *outlen -- распаковано */
+typedef struct zx_t { src_t * s; int32_t pos; int mask, val, last, back; } zx_t;
+
+static int zx_byte(zx_t * z) { z->last = src_at(z->s, z->pos++); return z->last; }
+static int zx_bit(zx_t * z)
+{
+    if (z->back) { z->back = 0; return z->last & 1; }
+    z->mask >>= 1;
+    if (!z->mask) { z->mask = 128; z->val = zx_byte(z); }
+    return (z->val & z->mask) ? 1 : 0;
+}
+static uint32_t zx_gamma(zx_t * z, int inv)
+{
+    uint32_t v = 1;
+    while (!zx_bit(z)) {
+        v = v << 1 | (uint32_t)(zx_bit(z) ^ inv);
+        if (v > 0x20000 || z->pos > 0x10000) return 0;
+    }
+    return v;
+}
+
+static int unzx0(blit_ctx * c, src_t * s, uint8_t * out, uint32_t cap, uint32_t * outlen)
+{
+    zx_t z;
+    uint32_t n = 0, off = 1, len, i;
+    memset(&z, 0, sizeof z);
+    z.s = s;
+    for (;;) {
+        /* литералы */
+        len = zx_gamma(&z, 0);
+        if (!len || n + len > cap) return BLIT_E_ZX0;
+        for (i = 0; i < len; ++i) out[n++] = (uint8_t)zx_byte(&z);
+        if (zx_bit(&z)) goto new_off;
+        /* с прошлого смещения */
+        len = zx_gamma(&z, 0);
+        if (!len || off > n || n + len > cap) return BLIT_E_ZX0;
+        for (i = 0; i < len; ++i, ++n) out[n] = out[n - off];
+        if (!zx_bit(&z)) continue;
+    new_off:
+        for (;;) {
+            uint32_t hi = zx_gamma(&z, 1);
+            if (!hi) return BLIT_E_ZX0;
+            if (hi == 256) goto done;
+            off = hi * 128 - (uint32_t)(zx_byte(&z) >> 1);
+            z.back = 1;
+            len = zx_gamma(&z, 0) + 1;
+            if (len == 1 || off > n || n + len > cap) return BLIT_E_ZX0;
+            for (i = 0; i < len; ++i, ++n) out[n] = out[n - off];
+            if (!zx_bit(&z)) break;
+        }
+        if (s->bad || z.pos > 0x10000) return BLIT_E_ZX0;
+    }
+done:
+    if (s->bad) return BLIT_E_ZX0;
+    *outlen = n;
+    c->cost_ns += (uint64_t)c->cost.zx0_byte * n;
+    return 0;
+}
+
+static int fmt_ok(int fmt, int allow8)
+{
+    int in = fmt & 0x0f;
+    if ((fmt & 0xf0) != 0 && (fmt & 0xf0) != BLIT_FMT_ZX0) return 0;
+    return in <= 4 || (allow8 && in == 8);
+}
+
+/* картинку (fmt 0..4, 50h..54h) из s -- в новый буфер точек *pix (w*8 x h); 0 -- готово */
+static int load_image(blit_ctx * c, src_t * s, int fmt, uint32_t w, uint32_t h, uint8_t ** pix)
+{
+    uint32_t sz = w * 8 * h;
+    int e;
+    uint8_t * out;
+    *pix = 0;
+    if (!fmt_ok(fmt, 0)) return BLIT_E_FMT;
+    out = (uint8_t *)xalloc(c, sz);
+    if (!out) return BLIT_E_MEM;
+    if ((fmt & 0xf0) == BLIT_FMT_ZX0) {
+        uint32_t cap = fmt_size(fmt & 0x0f, w, h), n = 0;
+        uint8_t * raw = (uint8_t *)xalloc(c, cap);
+        src_t m;
+        if (!raw) { xfree(c, out, sz); return BLIT_E_MEM; }
+        e = unzx0(c, s, raw, cap, &n);
+        if (!e) {
+            memset(&m, 0, sizeof m);
+            m.c = c; m.mem = raw; m.len = n;
+            e = decode(&m, fmt & 0x0f, w, h, out);
+        }
+        xfree(c, raw, cap);
+    } else {
+        e = decode(s, fmt, w, h, out);
+    }
+    if (e) { xfree(c, out, sz); return e; }
+    *pix = out;
+    return 0;
+}
+
+/* карта глубины (fmt 8, сырые байты) из s -- в новый буфер */
+static int load_zmap(blit_ctx * c, src_t * s, int zx, uint8_t ** buf, uint32_t * size)
+{
+    uint32_t n, i;
+    uint8_t * out;
+    *buf = 0;
+    if (zx) {
+        uint32_t cap = fmt_size(8, 0, 0), got = 0;
+        uint8_t * raw = (uint8_t *)xalloc(c, cap);
+        int e;
+        if (!raw) return BLIT_E_MEM;
+        e = unzx0(c, s, raw, cap, &got);
+        if (e) { xfree(c, raw, cap); return e; }
+        if (got < 2 || got < 2u + raw[1] * 64u) { xfree(c, raw, cap); return BLIT_E_FMT; }
+        n = 2u + raw[1] * 64u;
+        out = (uint8_t *)xalloc(c, n);
+        if (!out) { xfree(c, raw, cap); return BLIT_E_MEM; }
+        memcpy(out, raw, n);
+        xfree(c, raw, cap);
+    } else {
+        n = 2u + src_at(s, 1) * 64u;
+        out = (uint8_t *)xalloc(c, n);
+        if (!out) return BLIT_E_MEM;
+        for (i = 0; i < n; ++i) out[i] = src_at(s, (int32_t)i);
+        if (s->bad) { xfree(c, out, n); return BLIT_E_FMT; }
+    }
+    *buf = out; *size = n;
+    return 0;
+}
+
+/* ------------------------------------------------------------------ кэш BLITK и ZLOAD */
+
+static blit_cache_ent * cache_find(blit_ctx * c, int page, uint16_t addr, int fmt, int w, int h)
+{
+    uint32_t i;
+    for (i = 0; i < c->cache_slots; ++i) {
+        blit_cache_ent * e = &c->cache[i];
+        if (e->used && e->page == page && e->addr == addr && e->fmt == fmt && e->w == w && e->h == h) {
+            e->lru = ++c->lru_clock;
+            ++c->st.cache_hit;
+            return e;
+        }
+    }
+    return 0;
+}
+
+static blit_cache_ent * cache_put(blit_ctx * c, int page, uint16_t addr, int fmt, int w, int h, uint8_t * data,
+                                  uint32_t size, uint16_t blocks)
+{
+    uint32_t i;
+    blit_cache_ent * e = 0;
+    for (i = 0; i < c->cache_slots && !e; ++i) if (!c->cache[i].used) e = &c->cache[i];
+    if (!e) { cache_evict_one(c); for (i = 0; i < c->cache_slots && !e; ++i) if (!c->cache[i].used) e = &c->cache[i]; }
+    if (!e) return 0;
+    e->used = 1; e->data = data; e->size = size; e->lru = ++c->lru_clock;
+    e->page = (uint8_t)page; e->addr = addr; e->fmt = (uint8_t)fmt; e->w = (uint8_t)w; e->h = (uint8_t)h;
+    e->blocks = blocks;
+    return e;
+}
+
+/* картинка квазидиска через кэш; NULL -- ошибка в *err */
+static const uint8_t * kd_image(blit_ctx * c, int page, uint16_t addr, int fmt, int w, int h, int * err)
+{
+    blit_cache_ent * e = cache_find(c, page, addr, fmt, w, h);
+    src_t s;
+    uint8_t * pix;
+    *err = 0;
+    if (e) return e->data;
+    ++c->st.cache_miss;
+    memset(&s, 0, sizeof s);
+    s.c = c; s.kd = 1; s.page = page; s.base = addr;
+    c->rd_blocks = 0;
+    *err = load_image(c, &s, fmt, (uint32_t)w, rows_of((uint8_t)h), &pix);
+    if (*err) return 0;
+    e = cache_put(c, page, addr, fmt, w, h, pix, (uint32_t)w * 8 * rows_of((uint8_t)h), c->rd_blocks);
+    if (!e) { xfree(c, pix, (uint32_t)w * 8 * rows_of((uint8_t)h)); *err = BLIT_E_MEM; return 0; }
+    return pix;
+}
+
+/* ------------------------------------------------------------------ холст, цели, рисование */
+
+typedef struct tgt_t {
+    uint8_t * px;
+    int w, h;                /* точки, строки */
+    const uint8_t * clip;
+    int canvas;
+    blit_res * r;
+} tgt_t;
+
+static int tgt_get(blit_ctx * c, tgt_t * t)
+{
+    memset(t, 0, sizeof *t);
+    if (c->dst == 0xff) { t->px = c->cv; t->w = 256; t->h = 256; t->clip = c->cv_clip; t->canvas = 1; return 0; }
+    if (c->dst >= BLIT_NRES || !c->res[c->dst].px) return BLIT_E_RES;
+    t->r = &c->res[c->dst];
+    t->px = t->r->px; t->w = t->r->w; t->h = t->r->h; t->clip = t->r->clip;
+    return 0;
+}
+
+static int clip_ok(const uint8_t * cl, int x, int y)
+{
+    if (x < cl[0] || x > cl[2]) return 0;
+    if (cl[1] <= cl[3]) return y >= cl[1] && y <= cl[3];
+    return y >= cl[1] || y <= cl[3];       /* выбор: y0 > y1 -- окно через строку 0 (прокрутка) */
+}
+
+static void tgt_touch(blit_ctx * c, tgt_t * t, int y)
+{
+    if (t->canvas) c->cv_dirty[y >> 3] |= (uint8_t)(1u << (y & 7));
+    else ++t->r->gen;
+}
+
+/* вид источника: строка j (сверху вниз) -- px + y * stride + x0, где y = y0 + j (картинка) или (y0 - j) & 255 */
+typedef struct sview { const uint8_t * px; int stride, x0, y0, down; } sview;
+
+static const uint8_t * srow(const sview * v, int j)
+{
+    int y = v->down ? ((v->y0 - j) & 255) : (v->y0 + j);
+    return v->px + (size_t)y * (size_t)v->stride + v->x0;
+}
+
+/* прямоугольник ресурса (x, y, wpx, h) по правилу строк памяти: строки y, y-1, ..., y-h+1 */
+static int res_rect_ok(int rw, int rh, int x, int y, int wpx, int h)
+{
+    if (x + wpx > rw) return 0;
+    if (rh >= 256) return 1;
+    return y < rh && y - (h - 1) >= 0;
+}
+
+/* рисование wpx x h в цель с точки (dx, dy) вниз; f -- флаги BLIT (+ F_RAW), d -- глубина */
+static void draw(blit_ctx * c, tgt_t * t, const sview * s, const sview * m, int wpx, int h, int dx, int dy, int f,
+                 int d)
+{
+    int i, j;
+    int zt = t->canvas && (f & BLIT_F_ZTEST), zw = t->canvas && (f & BLIT_F_ZWRITE) && !(f & BLIT_F_ERASE);
+    uint64_t n = 0;
+    for (j = 0; j < h; ++j) {
+        int ty = (dy - j) & 255, touched = 0;
+        const uint8_t * sr, * mr = 0;
+        uint8_t * tr;
+        if (ty >= t->h) continue;
+        sr = srow(s, j);
+        if (m) mr = srow(m, j);
+        tr = t->px + (size_t)ty * (size_t)t->w;
+        for (i = 0; i < wpx; ++i) {
+            int tx = dx + i, si;
+            uint8_t v;
+            if (tx >= t->w) break;
+            if (!clip_ok(t->clip, tx, ty)) continue;
+            si = (f & BLIT_F_MIRROR) ? wpx - 1 - i : i;
+            v = sr[si];
+            if (f & F_RAW) { tr[tx] = v; touched = 1; ++n; continue; }
+            if ((f & BLIT_F_TRANSP) && (v & T_BIT)) continue;
+            if (mr && (mr[si] & T_BIT)) continue;
+            if (zt && c->z[ty * 256 + tx] > d) continue;
+            tr[tx] = (f & BLIT_F_ERASE) ? T_BIT : (uint8_t)(v & 15);
+            if (zw) c->z[ty * 256 + tx] = (uint8_t)d;
+            touched = 1; ++n;
+        }
+        if (touched) tgt_touch(c, t, ty);
+    }
+    c->st.px += n;
+    c->cost_ns += (uint64_t)c->cost.px * n;
+}
+
+/* ------------------------------------------------------------------ страницы выгрузки и курсор */
+
+static void gen_row(const uint8_t * cv, uint8_t * out)
+{
+    int col, b;
+    for (col = 0; col < 32; ++col) {
+        uint8_t m = 0, p[4] = { 0, 0, 0, 0 };
+        for (b = 7; b >= 0; --b) {
+            uint8_t v = cv[col * 8 + (7 - b)];
+            if (v & T_BIT) continue;
+            m |= (uint8_t)(1u << b);
+            p[0] |= (uint8_t)(((v >> 3) & 1) << b); p[1] |= (uint8_t)(((v >> 2) & 1) << b);
+            p[2] |= (uint8_t)(((v >> 1) & 1) << b); p[3] |= (uint8_t)((v & 1) << b);
+        }
+        out[col * 5] = m; out[col * 5 + 1] = p[0]; out[col * 5 + 2] = p[1]; out[col * 5 + 3] = p[2]; out[col * 5 + 4] = p[3];
+    }
+}
+
+static void do_show(blit_ctx * c)
+{
+    int k = c->shown ^ 1, r, i, rows = 0;
+    uint8_t tmp[BLIT_ROW_BYTES];
+    for (i = 0; i < 32; ++i) { c->stale[0][i] |= c->cv_dirty[i]; c->stale[1][i] |= c->cv_dirty[i]; c->cv_dirty[i] = 0; }
+    for (r = 0; r < 256; ++r) {
+        uint8_t bit = (uint8_t)(1u << (r & 7));
+        if (!(c->stale[k][r >> 3] & bit)) continue;
+        gen_row(c->cv + r * 256, tmp);
+        if (memcmp(tmp, c->page_out[k] + r * BLIT_ROW_BYTES, BLIT_ROW_BYTES)) {
+            memcpy(c->page_out[k] + r * BLIT_ROW_BYTES, tmp, BLIT_ROW_BYTES);
+            c->odirty[k][r >> 3] |= bit;
+            ++rows;
+        }
+    }
+    memset(c->stale[k], 0, 32);
+    c->cost_ns += (uint64_t)c->cost.row_out * (uint64_t)rows;
+    c->shown = (uint8_t)k;
+    ++c->st.shows;
+    c->st.rows_out_last = (uint32_t)rows;
+    c->st.frame_ns_last = (uint32_t)(c->cost_ns - c->frame_start_ns);
+    if (c->st.frame_ns_last > c->st.frame_ns_max) c->st.frame_ns_max = c->st.frame_ns_last;
+    c->frame_start_ns = c->cost_ns;
+}
+
+void blit_cursor_poll(blit_ctx * c)
+{
+    uint8_t b[3];
+    if (!c->active) return;
+    kd_read(c, c->page, (uint16_t)(c->base + BLIT_H_CURX), 3, b);
+    c->cur_x = b[0]; c->cur_y = b[1]; c->cur_s = b[2];
+}
+
+static int cur_valid(const blit_ctx * c)
+{
+    return c->active && c->cur_s < BLIT_NRES && c->res[c->cur_s].px;
+}
+
+static void mark_rows(uint8_t * map, int y, int h)
+{
+    int j;
+    for (j = 0; j < h; ++j) { int r = (y - j) & 255; map[r >> 3] |= (uint8_t)(1u << (r & 7)); }
+}
+
+void blit_page_dirty(blit_ctx * c, int k, uint8_t map[32])
+{
+    int v = cur_valid(c);
+    const blit_res * r = v ? &c->res[c->cur_s] : 0;
+    k &= 1;
+    if (v != c->cur_last[k].valid ||
+        (v && (c->cur_last[k].x != c->cur_x || c->cur_last[k].y != c->cur_y || c->cur_last[k].s != c->cur_s ||
+               c->cur_last[k].gen != r->gen || c->cur_last[k].w != r->w || c->cur_last[k].h != r->h))) {
+        if (c->cur_last[k].valid) mark_rows(c->odirty[k], c->cur_last[k].y, c->cur_last[k].h);
+        if (v) mark_rows(c->odirty[k], c->cur_y, r->h);
+        c->cur_last[k].valid = (uint8_t)v;
+        c->cur_last[k].x = c->cur_x; c->cur_last[k].y = c->cur_y; c->cur_last[k].s = c->cur_s;
+        c->cur_last[k].gen = v ? r->gen : 0; c->cur_last[k].w = v ? r->w : 0; c->cur_last[k].h = v ? r->h : 0;
+    }
+    memcpy(map, c->odirty[k], 32);
+    memset(c->odirty[k], 0, 32);
+}
+
+void blit_row(blit_ctx * c, int k, int r, uint8_t out[BLIT_ROW_BYTES])
+{
+    k &= 1; r &= 255;
+    memcpy(out, c->page_out[k] + r * BLIT_ROW_BYTES, BLIT_ROW_BYTES);
+    if (cur_valid(c)) {     /* курсор: ресурс целиком, верхняя строка ресурса (h-1) -- в строке памяти cur_y */
+        const blit_res * cr = &c->res[c->cur_s];
+        int j = (c->cur_y - r) & 255, i;
+        if (j < cr->h) {
+            const uint8_t * row = cr->px + (size_t)(cr->h - 1 - j) * cr->w;
+            for (i = 0; i < cr->w; ++i) {
+                int x = c->cur_x + i, col, b, q;
+                uint8_t v = row[i];
+                if (x > 255) break;
+                if (v & T_BIT) continue;
+                col = x >> 3; b = 7 - (x & 7);
+                out[col * 5] |= (uint8_t)(1u << b);
+                for (q = 0; q < 4; ++q) {
+                    uint8_t bit = (uint8_t)((v >> (3 - q)) & 1);
+                    out[col * 5 + 1 + q] = (uint8_t)((out[col * 5 + 1 + q] & ~(1u << b)) | (unsigned)(bit << b));
+                }
+            }
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ ресурсы */
+
+static void res_free(blit_ctx * c, int r)
+{
+    blit_res * p = &c->res[r];
+    if (p->px) xfree(c, p->px, (uint32_t)p->w * p->h);
+    memset(p, 0, sizeof *p);
+    if (c->dst == r) c->dst = 0xff;      /* выбор: цель освобождена -- рисуем в холст */
+}
+
+static void full_clip(uint8_t * cl, int w, int h)
+{
+    cl[0] = 0; cl[1] = 0; cl[2] = (uint8_t)(w - 1); cl[3] = (uint8_t)(h - 1);
+}
+
+/* картинку (точки wpx x h сверху вниз) -- в ресурс r с точки (x, y) вниз, байт как есть */
+static int res_store(blit_ctx * c, int r, const uint8_t * pix, int wpx, int h, int x, int y)
+{
+    blit_res * p;
+    int j;
+    if (r >= BLIT_NRES || !c->res[r].px) return BLIT_E_RES;
+    p = &c->res[r];
+    if (!res_rect_ok(p->w, p->h, x, y, wpx, h)) return BLIT_E_SIZE;
+    for (j = 0; j < h; ++j) memcpy(p->px + (size_t)((y - j) & 255) * p->w + x, pix + (size_t)j * wpx, (size_t)wpx);
+    ++p->gen;
+    c->st.px += (uint64_t)wpx * h;
+    c->cost_ns += (uint64_t)c->cost.px * wpx * h;
+    return 0;
+}
+
+static void zmap_apply(blit_ctx * c, const uint8_t * b)
+{
+    int r0 = b[0], nr = b[1], k, x;
+    memset(c->z, 0, 0x10000);
+    for (k = 0; k < nr; ++k) {
+        int row = (r0 - k) & 255;
+        const uint8_t * m = b + 2 + k * 32, * d = b + 2 + nr * 32 + k * 32;
+        for (x = 0; x < 256; ++x)
+            c->z[row * 256 + x] = ((m[x >> 3] >> (7 - (x & 7))) & 1) ? d[x >> 3] : 0;
+    }
+    c->cost_ns += (uint64_t)c->cost.px * 256u * (uint32_t)nr;
+}
+
+/* ------------------------------------------------------------------ команды */
+
+/* длина заголовка команды (с полезной нагрузкой -- без неё); 0 -- мало байт, чтобы решить; -1 -- неизвестна */
+static int hdr_len(const uint8_t * b, int n)
+{
+    int f, l;
+    switch (b[0]) {
+    case BLIT_C_BLIT:  if (n < 9) return 0;  f = b[8]; l = 9; goto opt;
+    case BLIT_C_BLITK: if (n < 10) return 0; f = b[9]; l = 10;
+    opt:
+        if (f & (BLIT_F_ZTEST | BLIT_F_ZWRITE)) ++l;
+        if (f & BLIT_F_MASK) ++l;
+        return l;
+    case BLIT_C_FILL:  return 6;
+    case BLIT_C_COPY:  return 7;
+    case BLIT_C_PUT:   return 8;
+    case BLIT_C_CLIP:  return 5;
+    case BLIT_C_DST:   return 2;
+    case BLIT_C_RES:   return 4;
+    case BLIT_C_LOADK: return 10;
+    case BLIT_C_PUTR:  return 9;
+    case BLIT_C_FREE:  return 2;
+    case BLIT_C_ZLOAD: return 4;
+    case BLIT_C_ZFILL: return 6;
+    case BLIT_C_ZPUT:  return 3;
+    case BLIT_C_SHOW: case BLIT_C_RESET: return 1;
+    case BLIT_C_FENCE: return 2;
+    }
+    return -1;
+}
+
+static uint32_t pay_len_of(const uint8_t * b)
+{
+    switch (b[0]) {
+    case BLIT_C_PUT:  return (uint32_t)(b[6] | b[7] << 8);
+    case BLIT_C_PUTR: return (uint32_t)(b[7] | b[8] << 8);
+    case BLIT_C_ZPUT: return (uint32_t)(b[1] | b[2] << 8);
+    }
+    return 0;
+}
+
+static int cols_ok(int w) { return w >= 1 && w <= 32; }
+
+/* BLIT и BLITK: общая часть после того, как источник известен */
+static int do_blit(blit_ctx * c, const sview * s, int wpx, int h, int dx, int dy, int f, int d, int m, int m_kd)
+{
+    tgt_t t;
+    sview mv, * mp = 0;
+    int e = tgt_get(c, &t);
+    if (e) return e;
+    if (f & BLIT_F_MASK) {
+        const blit_res * mr;
+        if (m >= BLIT_NRES || !c->res[m].px) return BLIT_E_RES;
+        mr = &c->res[m];
+        mv.px = mr->px; mv.stride = mr->w; mv.down = 1;
+        if (m_kd) {   /* выбор: маска BLITK -- ресурс m с его левой верхней точки (0, h-1) */
+            if (mr->w < wpx || mr->h < h) return BLIT_E_SIZE;
+            mv.x0 = 0; mv.y0 = mr->h - 1;
+        } else {      /* маска BLIT -- тот же прямоугольник (sx, sy), что у источника */
+            mv.x0 = s->x0; mv.y0 = s->y0;
+            if (!res_rect_ok(mr->w, mr->h, s->x0, s->y0, wpx, h)) return BLIT_E_SIZE;
+        }
+        mp = &mv;
+    }
+    draw(c, &t, s, mp, wpx, h, dx, dy, f, d);
+    return 0;
+}
+
+static int exec(blit_ctx * c)
+{
+    const uint8_t * b = c->cmd;
+    int e = 0;
+    c->cost_ns += c->cost.cmd;
+    c->win_page = -1;                    /* квазидиск мог измениться с прошлой команды */
+    switch (b[0]) {
+    case BLIT_C_BLIT: {
+        int r = b[1], sx = b[2], sy = b[3], w = b[4], h = (int)rows_of(b[5]), dx = b[6], dy = b[7], f = b[8], k = 9;
+        int d = 0, m = 0;
+        sview s;
+        const blit_res * sr;
+        if (f & (BLIT_F_ZTEST | BLIT_F_ZWRITE)) d = b[k++];
+        if (f & BLIT_F_MASK) m = b[k++];
+        if (r >= BLIT_NRES || !c->res[r].px) return BLIT_E_RES;
+        if (!cols_ok(w)) return BLIT_E_SIZE;
+        sr = &c->res[r];
+        if (!res_rect_ok(sr->w, sr->h, sx, sy, w * 8, h)) return BLIT_E_SIZE;
+        s.px = sr->px; s.stride = sr->w; s.x0 = sx; s.y0 = sy; s.down = 1;
+        if (c->dst == r) {               /* ресурс в себя: источник через scratch */
+            int j;
+            for (j = 0; j < h; ++j) memcpy(c->scratch + j * w * 8, srow(&s, j), (size_t)w * 8);
+            s.px = c->scratch; s.stride = w * 8; s.x0 = 0; s.y0 = 0; s.down = 0;
+            if (f & BLIT_F_MASK) return BLIT_E_SIZE;   /* выбор: маска при BLIT ресурса в себя не поддержана */
+        }
+        return do_blit(c, &s, w * 8, h, dx, dy, f, d, m, 0);
+    }
+    case BLIT_C_BLITK: {
+        int p = b[1] & 7, fmt = b[4], w = b[5], hb = b[6], dx = b[7], dy = b[8], f = b[9], k = 10, d = 0, m = 0;
+        uint16_t a = (uint16_t)(b[2] | b[3] << 8);
+        const uint8_t * pix;
+        sview s;
+        if (f & (BLIT_F_ZTEST | BLIT_F_ZWRITE)) d = b[k++];
+        if (f & BLIT_F_MASK) m = b[k++];
+        if (b[1] > 7) return BLIT_E_SIZE;
+        if (!cols_ok(w)) return BLIT_E_SIZE;
+        if (!fmt_ok(fmt, 0)) return BLIT_E_FMT;
+        pix = kd_image(c, p, a, fmt, w, hb, &e);
+        if (!pix) return e;
+        s.px = pix; s.stride = w * 8; s.x0 = 0; s.y0 = 0; s.down = 0;
+        return do_blit(c, &s, w * 8, (int)rows_of((uint8_t)hb), dx, dy, f, d, m, 1);
+    }
+    case BLIT_C_FILL: {
+        int x = b[1], y = b[2], w = b[3], h = (int)rows_of(b[4]), col = b[5], i, j;
+        tgt_t t;
+        uint64_t n = 0;
+        uint8_t v = col == 0xff ? T_BIT : (uint8_t)(col & 15);
+        if ((e = tgt_get(c, &t))) return e;
+        if (!cols_ok(w)) return BLIT_E_SIZE;
+        for (j = 0; j < h; ++j) {
+            int ty = (y - j) & 255, touched = 0;
+            if (ty >= t.h) continue;
+            for (i = 0; i < w * 8; ++i) {
+                int tx = x + i;
+                if (tx >= t.w) break;
+                if (!clip_ok(t.clip, tx, ty)) continue;
+                t.px[ty * t.w + tx] = v; touched = 1; ++n;
+            }
+            if (touched) tgt_touch(c, &t, ty);
+        }
+        c->st.px += n; c->cost_ns += (uint64_t)c->cost.px * n;
+        return 0;
+    }
+    case BLIT_C_COPY: {
+        int sx = b[1], sy = b[2], w = b[3], h = (int)rows_of(b[4]), dx = b[5], dy = b[6], j;
+        tgt_t t;
+        sview s;
+        if ((e = tgt_get(c, &t))) return e;
+        if (!cols_ok(w)) return BLIT_E_SIZE;
+        if (!res_rect_ok(t.w, t.h, sx, sy, w * 8, h)) return BLIT_E_SIZE;
+        s.px = t.px; s.stride = t.w; s.x0 = sx; s.y0 = sy; s.down = 1;
+        for (j = 0; j < h; ++j) memcpy(c->scratch + j * w * 8, srow(&s, j), (size_t)w * 8);
+        s.px = c->scratch; s.stride = w * 8; s.x0 = 0; s.y0 = 0; s.down = 0;
+        draw(c, &t, &s, 0, w * 8, h, dx, dy, F_RAW, 0);
+        return 0;
+    }
+    case BLIT_C_PUT: {
+        int x = b[1], y = b[2], w = b[3], hb = b[4], fmt = b[5];
+        uint8_t * pix;
+        src_t src;
+        sview s;
+        tgt_t t;
+        if ((e = tgt_get(c, &t))) return e;
+        if (!cols_ok(w)) return BLIT_E_SIZE;
+        memset(&src, 0, sizeof src);
+        src.c = c; src.mem = c->pay; src.len = c->pay_len;
+        if ((e = load_image(c, &src, fmt, (uint32_t)w, rows_of((uint8_t)hb), &pix))) return e;
+        s.px = pix; s.stride = w * 8; s.x0 = 0; s.y0 = 0; s.down = 0;
+        /* выбор: PUT рисует с прозрачностью формата (как BLIT с f = 1) */
+        draw(c, &t, &s, 0, w * 8, (int)rows_of((uint8_t)hb), x, y, BLIT_F_TRANSP, 0);
+        xfree(c, pix, (uint32_t)w * 8 * rows_of((uint8_t)hb));
+        return 0;
+    }
+    case BLIT_C_CLIP: {
+        tgt_t t;
+        if ((e = tgt_get(c, &t))) return e;
+        memcpy(t.canvas ? c->cv_clip : t.r->clip, b + 1, 4);
+        return 0;
+    }
+    case BLIT_C_DST:
+        if (b[1] != 0xff && (b[1] >= BLIT_NRES || !c->res[b[1]].px)) return BLIT_E_RES;
+        c->dst = b[1];
+        return 0;
+    case BLIT_C_RES: {
+        int r = b[1], w = b[2], h = (int)rows_of(b[3]);
+        blit_res * p;
+        if (r >= BLIT_NRES) return BLIT_E_RES;
+        if (!cols_ok(w)) return BLIT_E_SIZE;
+        if (c->res[r].px) { uint8_t keep = c->dst; res_free(c, r); c->dst = keep; }
+        p = &c->res[r];
+        p->px = (uint8_t *)xalloc(c, (uint32_t)w * 8 * (uint32_t)h);
+        if (!p->px) { if (c->dst == r) c->dst = 0xff; return BLIT_E_MEM; }
+        memset(p->px, T_BIT, (size_t)w * 8 * (size_t)h);
+        p->w = (uint16_t)(w * 8); p->h = (uint16_t)h;
+        full_clip(p->clip, p->w, p->h);
+        ++p->gen;
+        return 0;
+    }
+    case BLIT_C_LOADK: {
+        int r = b[1], p = b[2] & 7, fmt = b[5], w = b[6], hb = b[7], x = b[8], y = b[9];
+        uint16_t a = (uint16_t)(b[3] | b[4] << 8);
+        uint8_t * pix;
+        src_t s;
+        if (b[2] > 7) return BLIT_E_SIZE;
+        if (r >= BLIT_NRES || !c->res[r].px) return BLIT_E_RES;
+        if (!cols_ok(w)) return BLIT_E_SIZE;
+        if (!res_rect_ok(c->res[r].w, c->res[r].h, x, y, w * 8, (int)rows_of((uint8_t)hb))) return BLIT_E_SIZE;
+        memset(&s, 0, sizeof s);
+        s.c = c; s.kd = 1; s.page = p; s.base = a;
+        if ((e = load_image(c, &s, fmt, (uint32_t)w, rows_of((uint8_t)hb), &pix))) return e;
+        e = res_store(c, r, pix, w * 8, (int)rows_of((uint8_t)hb), x, y);
+        xfree(c, pix, (uint32_t)w * 8 * rows_of((uint8_t)hb));
+        return e;
+    }
+    case BLIT_C_PUTR: {
+        int r = b[1], fmt = b[2], w = b[3], hb = b[4], x = b[5], y = b[6];
+        uint8_t * pix;
+        src_t s;
+        if (r >= BLIT_NRES || !c->res[r].px) return BLIT_E_RES;
+        if (!cols_ok(w)) return BLIT_E_SIZE;
+        if (!res_rect_ok(c->res[r].w, c->res[r].h, x, y, w * 8, (int)rows_of((uint8_t)hb))) return BLIT_E_SIZE;
+        memset(&s, 0, sizeof s);
+        s.c = c; s.mem = c->pay; s.len = c->pay_len;
+        if ((e = load_image(c, &s, fmt, (uint32_t)w, rows_of((uint8_t)hb), &pix))) return e;
+        e = res_store(c, r, pix, w * 8, (int)rows_of((uint8_t)hb), x, y);
+        xfree(c, pix, (uint32_t)w * 8 * rows_of((uint8_t)hb));
+        return e;
+    }
+    case BLIT_C_FREE:
+        if (b[1] == 0xff) { int r; for (r = 0; r < BLIT_NRES; ++r) res_free(c, r); return 0; }
+        if (b[1] >= BLIT_NRES || !c->res[b[1]].px) return BLIT_E_RES;
+        res_free(c, b[1]);
+        return 0;
+    case BLIT_C_ZLOAD: {
+        int p = b[1] & 7;
+        uint16_t a = (uint16_t)(b[2] | b[3] << 8);
+        blit_cache_ent * ce;
+        if (b[1] > 7) return BLIT_E_SIZE;
+        ce = cache_find(c, p, a, 8, 0, 0);
+        if (!ce) {
+            uint8_t * buf;
+            uint32_t size;
+            src_t s;
+            ++c->st.cache_miss;
+            memset(&s, 0, sizeof s);
+            s.c = c; s.kd = 1; s.page = p; s.base = a;
+            c->rd_blocks = 0;
+            if ((e = load_zmap(c, &s, 0, &buf, &size))) return e;
+            ce = cache_put(c, p, a, 8, 0, 0, buf, size, c->rd_blocks);
+            if (!ce) { xfree(c, buf, size); return BLIT_E_MEM; }
+        }
+        zmap_apply(c, ce->data);
+        return 0;
+    }
+    case BLIT_C_ZFILL: {
+        int x = b[1], y = b[2], w = b[3], h = (int)rows_of(b[4]), v = b[5], i, j;
+        if (!cols_ok(w)) return BLIT_E_SIZE;
+        for (j = 0; j < h; ++j) {
+            int ty = (y - j) & 255;
+            for (i = 0; i < w * 8 && x + i < 256; ++i) c->z[ty * 256 + x + i] = (uint8_t)v;
+        }
+        c->cost_ns += (uint64_t)c->cost.px * (uint64_t)(w * 8 * h);
+        return 0;
+    }
+    case BLIT_C_ZPUT:
+        if (c->pay_len < 2 || c->pay_len < 2u + c->pay[1] * 64u) return BLIT_E_FMT;
+        zmap_apply(c, c->pay);
+        return 0;
+    case BLIT_C_SHOW:
+        do_show(c);
+        return 0;
+    case BLIT_C_FENCE: {
+        uint8_t n = b[1];
+        hdr_write(c, BLIT_H_FENCE, &n, 1);
+        return 0;
+    }
+    case BLIT_C_RESET: {
+        int r, i;
+        uint32_t k;
+        for (r = 0; r < BLIT_NRES; ++r) res_free(c, r);
+        for (k = 0; k < c->cache_slots; ++k) cache_drop(c, &c->cache[k]);
+        memset(c->cv, T_BIT, 0x10000);
+        memset(c->z, 0, 0x10000);
+        for (i = 0; i < 32; ++i) c->cv_dirty[i] = 0xff;
+        c->dst = 0xff;
+        full_clip(c->cv_clip, 256, 256);
+        return 0;
+    }
+    }
+    return BLIT_E_CMD;
+}
+
+static void pay_release(blit_ctx * c)
+{
+    if (c->pay) xfree(c, c->pay, c->pay_cap);
+    c->pay = 0; c->pay_cap = c->pay_len = c->pay_got = 0;
+    c->in_payload = 0; c->pay_err = 0;
+}
+
+static void finish_cmd(blit_ctx * c)
+{
+    int e = c->pay_err ? c->pay_err : exec(c);
+    if (c->pay_err) c->cost_ns += c->cost.cmd;
+    if (e) set_err(c, e);
+    pay_release(c);
+    c->cmd_len = 0;
+    ++c->st.cmds;
+}
+
+/* одна команда: 1 -- выполнена, 0 -- ждём байты, -1 -- разбор стоит */
+static int step(blit_ctx * c)
+{
+    uint16_t av = ring_avail(c);
+    if (!c->in_payload) {
+        uint8_t tmp[16];
+        int n = av < 16 ? av : 16, l;
+        if (!n) return 0;
+        ring_peek(c, tmp, (uint32_t)n);
+        l = hdr_len(tmp, n);
+        if (l < 0) { set_err(c, BLIT_E_CMD); c->halted = 1; return -1; }
+        if (l == 0 || l > n) return 0;
+        memcpy(c->cmd, tmp, (size_t)l);
+        c->cmd_len = (uint8_t)l;
+        ring_skip(c, (uint32_t)l);
+        av = (uint16_t)(av - l);
+        c->pay_len = pay_len_of(c->cmd);
+        if (!c->pay_len) { finish_cmd(c); return 1; }
+        c->in_payload = 1; c->pay_got = 0;
+        c->pay = (uint8_t *)xalloc(c, c->pay_len);
+        c->pay_cap = c->pay ? c->pay_len : 0;
+        if (!c->pay) c->pay_err = BLIT_E_MEM;
+    }
+    {
+        uint32_t need = c->pay_len - c->pay_got, k = av < need ? av : need;
+        if (k) {
+            if (c->pay) ring_peek(c, c->pay + c->pay_got, k);
+            ring_skip(c, k);
+            c->pay_got += k;
+        }
+        if (c->pay_got < c->pay_len) return 0;
+    }
+    finish_cmd(c);
+    return 1;
+}
+
+/* ------------------------------------------------------------------ внешнее */
+
+void blit_default_cost(blit_cost * k)
+{
+    k->cmd = 2000;          /* 2 мкс на разбор и диспетчер */
+    k->ring_byte = 1000;    /* SPI 8 МГц: байт ~ 1 мкс */
+    k->kd_byte = 1000;
+    k->px = 20;             /* 240 МГц, ~5 тактов на точку */
+    k->zx0_byte = 40;
+    k->row_out = 42000;     /* 160 байт по QSPI ~4 МБ/с (40 мкс) + сборка строки */
+}
+
+int blit_init(blit_ctx * c, const blit_io * io, const blit_cfg * cfg)
+{
+    int i;
+    memset(c, 0, sizeof *c);
+    c->io = *io;
+    if (cfg && (cfg->cost.cmd | cfg->cost.ring_byte | cfg->cost.kd_byte | cfg->cost.px | cfg->cost.zx0_byte |
+                cfg->cost.row_out)) c->cost = cfg->cost;
+    else blit_default_cost(&c->cost);
+    c->win_page = -1;
+    c->dst = 0xff;
+    c->cur_s = 0xff;
+    full_clip(c->cv_clip, 256, 256);
+    c->cache_slots = (cfg && cfg->cache_slots) ? cfg->cache_slots : 512;
+    c->cache = (blit_cache_ent *)xalloc(c, c->cache_slots * (uint32_t)sizeof(blit_cache_ent));
+    c->cv = (uint8_t *)xalloc(c, 0x10000);
+    c->z = (uint8_t *)xalloc(c, 0x10000);
+    c->scratch = (uint8_t *)xalloc(c, 0x10000);
+    c->page_out[0] = (uint8_t *)xalloc(c, 256 * BLIT_ROW_BYTES);
+    c->page_out[1] = (uint8_t *)xalloc(c, 256 * BLIT_ROW_BYTES);
+    if (!c->cache || !c->cv || !c->z || !c->scratch || !c->page_out[0] || !c->page_out[1]) { blit_done(c); return BLIT_E_MEM; }
+    memset(c->cv, T_BIT, 0x10000);
+    for (i = 0; i < 32; ++i) c->odirty[0][i] = c->odirty[1][i] = 0xff;   /* первая выгрузка -- целиком */
+    return 0;
+}
+
+void blit_done(blit_ctx * c)
+{
+    int r;
+    uint32_t k;
+    pay_release(c);
+    for (r = 0; r < BLIT_NRES; ++r) res_free(c, r);
+    if (c->cache) {
+        for (k = 0; k < c->cache_slots; ++k) cache_drop(c, &c->cache[k]);
+        xfree(c, c->cache, c->cache_slots * (uint32_t)sizeof(blit_cache_ent));
+        c->cache = 0;
+    }
+    xfree(c, c->cv, 0x10000); c->cv = 0;
+    xfree(c, c->z, 0x10000); c->z = 0;
+    xfree(c, c->scratch, 0x10000); c->scratch = 0;
+    xfree(c, c->page_out[0], 256 * BLIT_ROW_BYTES); c->page_out[0] = 0;
+    xfree(c, c->page_out[1], 256 * BLIT_ROW_BYTES); c->page_out[1] = 0;
+}
+
+void blit_mbox(blit_ctx * c, uint8_t v)
+{
+    if (v == 0xff) {                     /* STOP */
+        pay_release(c);
+        c->cmd_len = 0;
+        c->active = 0;
+        return;
+    }
+    if ((v & 0xf0) == 0x80) { c->pend_page = v & 7; return; }
+    if ((v & 0xf0) == 0x90) {            /* INIT */
+        uint8_t h[5] = { 0, 0, 0, 0, BLIT_VERSION };
+        pay_release(c);
+        c->cmd_len = 0;
+        c->page = c->pend_page;
+        c->base = (uint16_t)((v & 15) << 12);
+        c->rp = c->rp_hdr = c->wp = 0;
+        c->err = 0; c->halted = 0; c->active = 1;
+        c->win_page = -1;
+        hdr_write(c, BLIT_H_RP, h, 5);
+        blit_cursor_poll(c);
+    }
+}
+
+void blit_kd_dirty(blit_ctx * c, int block)
+{
+    uint32_t i;
+    uint16_t bit = (uint16_t)(1u << (block & 15));
+    c->win_page = -1;
+    for (i = 0; i < c->cache_slots; ++i) if (c->cache[i].used && (c->cache[i].blocks & bit)) cache_drop(c, &c->cache[i]);
+}
+
+uint32_t blit_run(blit_ctx * c, uint32_t max_cmds, uint32_t budget_ns)
+{
+    uint32_t n = 0;
+    uint64_t t0 = c->cost_ns;
+    if (!c->active || c->halted) return 0;
+    blit_cursor_poll(c);
+    if (!read_wp(c)) return 0;
+    for (;;) {
+        int r;
+        if (max_cmds && n >= max_cmds) break;
+        if (budget_ns && c->cost_ns - t0 >= budget_ns) break;
+        r = step(c);
+        if (r <= 0) break;
+        ++n;
+    }
+    rp_flush(c);
+    return n;
+}
+
+int blit_idle(blit_ctx * c)
+{
+    if (!c->active || c->halted) return 1;
+    if (!read_wp(c)) return 1;
+    return ring_avail(c) == 0 && !c->in_payload;
+}

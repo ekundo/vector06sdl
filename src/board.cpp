@@ -10,6 +10,9 @@
 #include "cadence.h"
 #include "vga_dbuf.h"
 VgaDbuf g_vga;
+extern void (*g_kdwrite_hook)(uint32_t bigaddr);
+// блиттер ComboLite: записи процессора в квазидиск сбрасывают кэш картинок ESP по блокам 32 КБ
+static struct KdHook { KdHook() { g_kdwrite_hook = [](uint32_t a) { g_vga.kd_write(a); }; } } s_kdhook;
 #include "breakpoint.h"
 #include "board.h"
 #include "util.h"

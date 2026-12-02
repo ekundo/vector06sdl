@@ -1,6 +1,8 @@
 #pragma once
-// ComboLite rev5: VGA-выход платы и двойной буфер (порт 3Fh). Спецификация -- VGA-DBUF-BLIT.md, раздел 2;
-// прошивка -- ветка rev5-dbuf (doc/DBUF.md, hdl/fb_snap.v). Блиттера (разряды 2-7 записи) нет.
+// ComboLite rev5: VGA-выход платы, двойной буфер и блиттер (порт 3Fh). Спецификация -- VGA-DBUF-BLIT.md ред. 3,
+// разделы 1-3; прошивка буфера -- ветка rev5-dbuf (doc/DBUF.md, hdl/fb_snap.v). Блиттер -- ядро blit/blit_core.c
+// (то же, что пойдёт в ESP) с моделью ESP blit/blit_host.h: почтовый ящик (OUT 3Fh, 80h..FFh), разряды m и g в
+// IN 3Fh, слой блиттера (разряд 2 записи), свод (процессор & ~маска) | блиттер по строкам памяти.
 //
 // Плата подслушивает записи процессора в 8000h-FFFFh основного ОЗУ (зеркало). Записи в квазидиск (окна, стек в
 // квазидиск) в основное ОЗУ эмулятора и не попадают, поэтому зеркало = основное ОЗУ 8000h-FFFFh, как его видит ядро.
@@ -21,6 +23,7 @@
 // Палитра и бордюр на VGA идут по лучу, как без режима: снимок хранит только байты и прокрутку.
 #include <cstdint>
 #include <cstring>
+#include "blit/blit_host.h"
 
 struct VgaDbuf {
     // настройка
@@ -59,17 +62,47 @@ struct VgaDbuf {
     uint64_t busy_from = 0;          // начало «занято» + 1 (0 -- не стоит)
 
     const uint8_t * ram = nullptr;   // Memory::buffer(): основное ОЗУ 0..FFFF (видео -- 8000h..FFFFh)
-    // Второй холст (слой блиттера, VGA-DBUF-BLIT.md ред. 2, режимы 3Fh,4/5/7): 256x256 точек по 4 разряда цвета и
-    // маска; при показе кадра VGA точка с маской берётся из холста. Пока пуст: сюда встанет общее с ESP ядро блиттера на C
-    uint8_t layer[256 * 256] = {};   // индекс цвета 0..15
-    uint8_t layer_mask[256 * 256] = {};
-    bool layer_on = false;
+    // Блиттер (раздел 3): ядро и модель ESP. blitter = false -- ESP без блиттера (g = 0)
+    bool blitter = true;
+    BlitHost blit;
+    bool blit_setup = false;
+    bool layer_on = false;           // разряд 2 последней записи (и ESP жива)
+    uint8_t lsnap[2][256 * BLIT_ROW_BYTES];  // слой блиттера, снятый вместе с половиной (режим буфера)
+    bool lsnap_on[2] = {false, false};
+    uint8_t llive[256 * BLIT_ROW_BYTES];     // без буфера: показываемая страница в момент render
+
+    // квазидиск: страница p (0..7) = bytes[(p + 1) << 16 | адрес] в раскладке Memory::tobank
+    static uint32_t kd_idx(int p, uint16_t a)
+    {
+        uint32_t x = ((uint32_t)(p + 1) << 16) | a;
+        return (x & 0xf8000) | ((x << 2) & 0x7ffc) | ((x >> 13) & 3);
+    }
+    void setup_blit()
+    {
+        if (blit_setup || !ram) return;
+        blit_setup = true;
+        uint8_t * m = const_cast<uint8_t *>(ram);
+        blit.cpu_hz = CPU_HZ;
+        blit.kd_rd = [m](int p, uint16_t a) { return m[kd_idx(p, a)]; };
+        blit.kd_wr = [m](int p, uint16_t a, uint8_t v) { m[kd_idx(p, a)] = v; };
+        if (const char * e = getenv("V06X_BLIT")) blitter = *e != '0';
+        if (const char * e = getenv("V06X_BLIT_WAIT")) blit.wait_esp = *e != '0';
+        if (const char * e = getenv("V06X_BLIT_MBOX_US")) blit.mbox_us = atoi(e);
+        blit.esp_alive = blitter;
+        blit.init();
+    }
+    // запись процессора в квазидиск (Memory::write, bigaddr >= 10000h)
+    void kd_write(uint32_t bigaddr)
+    {
+        if (present) blit.kd_write((int)(bigaddr >> 16) - 1, bigaddr & 0xffff);
+    }
 
     uint64_t vga_period() const { return (uint64_t)CPU_HZ / (uint64_t)hz; }
     bool busy() const { return phase != 0 || pend_ready; }
 
     void reset()
     {
+        layer_on = false; blit.reset_machine();
         mode = false; phase = 0; pend_ready = false; n_ready = n_shown = 0; busy_from = 0;
         snap_full[0] = snap_full[1] = true;
     }
@@ -89,7 +122,12 @@ struct VgaDbuf {
 
     void start(uint64_t t)
     {
+        if (!busy_from) busy_from = t + 1;
+        // слой блиттера: «кадр готов для обоих слоёв» -- снимок после того, как ESP выполнит кольцо
+        if (layer_on && blit.wait_esp) t = blit.drain(t);
         q = par ^ 1;
+        lsnap_on[q] = layer_on;
+        if (layer_on) blit.snapshot(lsnap[q]);
         snap_scroll[q] = (uint8_t)scroll_now;
         memcpy(strict[q], ram + 0x8000, 0x8000);
         phase = 1; row = 0; row_at = t; cur_rows = 0;
@@ -138,15 +176,18 @@ struct VgaDbuf {
     int in()
     {
         if (!present) return 0xff;
+        setup_blit();
         update();
-        return 0x50 | (busy() ? 2 : 0) | (mode ? 1 : 0);
+        return 0x50 | blit.in_bits(now) | (busy() ? 2 : 0) | (mode ? 1 : 0);
     }
 
     void out(int w8)
     {
         if (!present) return;
+        setup_blit();
         update();
-        if (w8 & 0x80) return;                       // почтовый ящик блиттера: не сделан
+        if (w8 & 0x80) { blit.mbox_write(now, (uint8_t)w8); return; }   // почтовый ящик ESP
+        layer_on = (w8 & 4) && blit.esp_alive;       // слой без живой ESP ПЛИС не включает
         if (!(w8 & 1)) {                             // выход: VGA снова по лучу
             if (busy_from) { busy_cycles += now - (busy_from - 1); busy_from = 0; }
             mode = false; phase = 0; pend_ready = false;
@@ -167,6 +208,7 @@ struct VgaDbuf {
     {
         now = cycles; scroll_now = scroll;
         if (phase) update();
+        if (blit_setup) blit.advance(now);
         if (raster_line == last_line) return;
         last_line = raster_line;
         if (raster_line == 40) beam_scroll = scroll;
@@ -182,24 +224,31 @@ struct VgaDbuf {
     void render(uint8_t * idx)
     {
         update();
-        uint8_t * out0 = idx;
         const uint8_t * src = exact ? half[par] : strict[par];
+        bool snap = mode && n_shown;
+        // слой: в режиме буфера -- снятый с половиной; без режима -- показываемая страница сейчас
+        const uint8_t * lay = nullptr;
+        if (snap) { if (lsnap_on[par]) lay = lsnap[par]; }
+        else if (layer_on) { blit.snapshot(llive); lay = llive; }
         for (int y = 0; y < 256; ++y) {
             const uint8_t * row_;
             uint8_t tmp[128];
-            if (mode && n_shown) {
-                int r = (snap_scroll[par] - y) & 0xff;
+            int r = ((snap ? snap_scroll[par] : beam_scroll) - y) & 0xff;   // строка памяти
+            if (snap) {
                 for (int c = 0; c < 32; ++c) memcpy(tmp + c * 4, src + (((c << 8) | r) << 2), 4);
                 row_ = tmp;
             } else row_ = beam_done[y];
+            const uint8_t * lr = lay ? lay + r * BLIT_ROW_BYTES : nullptr;
             for (int c = 0; c < 32; ++c) {
                 uint8_t p0 = row_[c * 4], p1 = row_[c * 4 + 1], p2 = row_[c * 4 + 2], p3 = row_[c * 4 + 3];
+                if (lr) {                            // свод: (процессор & ~маска) | блиттер
+                    p0 = BlitHost::merge(p0, lr, c, 0); p1 = BlitHost::merge(p1, lr, c, 1);
+                    p2 = BlitHost::merge(p2, lr, c, 2); p3 = BlitHost::merge(p3, lr, c, 3);
+                }
                 for (int b = 7; b >= 0; --b)
                     *idx++ = (uint8_t)(((p0 >> b) & 1) << 3 | ((p1 >> b) & 1) << 2 | ((p2 >> b) & 1) << 1 | ((p3 >> b) & 1));
             }
         }
-        if (layer_on)                                // сведение со слоем блиттера
-            for (int i = 0; i < 256 * 256; ++i) if (layer_mask[i]) out0[i] = layer[i] & 15;
     }
 
     // кадр VGA на место картинки телевизионного кадра (основное окно оболочки показывает VGA): px -- кадр TV

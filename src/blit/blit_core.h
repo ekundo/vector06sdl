@@ -1,0 +1,220 @@
+/* Блиттер платы ComboLite rev5 (ESP): эталонное ядро.
+ * Спецификация: VGA-DBUF-BLIT.md, редакция 3, раздел 3.
+ *
+ * Переносимый C99, только целые числа, без malloc и без глобальных переменных: всё состояние в blit_ctx,
+ * память (холст, Z, страницы выгрузки, ресурсы, кэш) выделяется колбэком mem_alloc, квазидиск и заголовок
+ * кольца читаются и пишутся колбэками kd_read/kd_write. Ядро однопоточное.
+ *
+ * Как крутить (ESP или эмулятор):
+ *   blit_init(ctx, &io, &cfg)          -- один раз; выделяет холст, Z, две страницы выгрузки
+ *   blit_mbox(ctx, byte)               -- байт почтового ящика (OUT 3Fh, 80h..FFh): 80h|p, 90h|n = INIT, FFh = STOP
+ *   blit_kd_dirty(ctx, block)          -- процессор писал в блок квазидиска {p, A15} (0..15): кэш BLITK сбросить
+ *   blit_run(ctx, max_cmds, budget_ns) -- выполнить порцию команд кольца; вернёт, сколько выполнено
+ *   blit_page_dirty(ctx, k, map)       -- забрать карту строк страницы k, изменённых с прошлой выгрузки
+ *   blit_row(ctx, k, r, out)           -- строка памяти r страницы k для ПЛИС (160 байт, с курсором)
+ *
+ * Выход для ПЛИС: строка памяти r = 4 куска по 8 колонок, кусок = 8 x {маска, P0, P1, P2, P3} = 40 байт.
+ * Маска 1 -- точка блиттера, 0 -- прозрачно; P0..P3 уже наложены на маску (0, где маска 0); P0 -- план 8000h
+ * (разряд 3 цвета), разряд 7 -- левая точка. ПЛИС сводит: байт = (процессор & ~маска) | P.
+ */
+#ifndef BLIT_CORE_H
+#define BLIT_CORE_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define BLIT_VERSION     1          /* заголовок кольца, байт 6 */
+#define BLIT_NRES        64         /* ресурсы-холсты 0..63 */
+#define BLIT_RING_SIZE   0x1000     /* кольцо: 4 КБ */
+#define BLIT_RING_HDR    16         /* заголовок */
+#define BLIT_RING_DATA   (BLIT_RING_SIZE - BLIT_RING_HDR)   /* 4080 байт данных по кругу */
+#define BLIT_ROW_BYTES   160        /* строка выгрузки: 32 колонки x 5 байт */
+
+/* заголовок кольца (смещения) */
+#define BLIT_H_WP        0          /* указатель записи, 2 байта, младший первым (процессор) */
+#define BLIT_H_RP        2          /* указатель чтения, 2 байта (ESP) */
+#define BLIT_H_FENCE     4          /* номер последнего FENCE (ESP) */
+#define BLIT_H_ERR       5          /* код первой ошибки (ESP) */
+#define BLIT_H_VER       6          /* версия (ESP, по INIT) */
+#define BLIT_H_CURX      7          /* курсор: x (процессор) */
+#define BLIT_H_CURY      8          /* курсор: y, строка памяти верхней строки курсора */
+#define BLIT_H_CURS      9          /* курсор: номер ресурса-холста; FFh -- нет */
+
+/* команды */
+enum {
+    BLIT_C_BLIT = 0x01, BLIT_C_FILL = 0x02, BLIT_C_COPY = 0x03, BLIT_C_PUT = 0x04, BLIT_C_CLIP = 0x05,
+    BLIT_C_BLITK = 0x06, BLIT_C_DST = 0x07,
+    BLIT_C_RES = 0x10, BLIT_C_LOADK = 0x11, BLIT_C_PUTR = 0x12, BLIT_C_FREE = 0x13,
+    BLIT_C_ZLOAD = 0x18, BLIT_C_ZFILL = 0x19, BLIT_C_ZPUT = 0x1A,
+    BLIT_C_SHOW = 0x20, BLIT_C_FENCE = 0x21, BLIT_C_RESET = 0x22
+};
+
+/* флаги f у BLIT и BLITK */
+#define BLIT_F_TRANSP    0x01       /* прозрачность картинки: маска формата 1, цвет 0 форматов 2 и 4, T ресурса */
+#define BLIT_F_MIRROR    0x02       /* зеркало по X */
+#define BLIT_F_ZTEST     0x04       /* точка рисуется, если Z <= d */
+#define BLIT_F_MASK      0x08       /* маска -- ресурс-холст m */
+#define BLIT_F_ERASE     0x10       /* рисовать прозрачным */
+#define BLIT_F_ZWRITE    0x20       /* нарисованные непрозрачные точки пишут Z = d */
+
+/* форматы */
+#define BLIT_FMT_ZX0     0x50       /* 50h | внутренний (0..4, 8): сжато ZX0 (v2, прямой порядок) */
+
+/* коды ошибок (заголовок, байт 5): код первой ошибки после INIT */
+enum {
+    BLIT_E_OK = 0,
+    BLIT_E_CMD = 1,      /* неизвестный код команды: разбор кольца стоит до STOP/INIT */
+    BLIT_E_RES = 2,      /* ресурса нет (или номер > 63) */
+    BLIT_E_MEM = 3,      /* не хватило памяти */
+    BLIT_E_SIZE = 4,     /* плохие размеры или координаты (прямоугольник вне ресурса, w = 0 или > 32 колонок) */
+    BLIT_E_FMT = 5,      /* формат неизвестен или данных не хватает */
+    BLIT_E_ZX0 = 6,      /* поток ZX0 битый или больше картинки */
+    BLIT_E_RING = 7      /* указатель записи вне 0..4079: разбор стоит до STOP/INIT */
+};
+
+/* Колбэки. page -- страница статики платы 0..7 ({КД, страница}: КД 2 -- 4..7), addr + len <= 10000h (ядро
+ * само делит чтение на границе страницы). mem_alloc может вернуть NULL -- тогда ядро выбросит старое из кэша
+ * и попробует снова, а не выйдет -- ошибка BLIT_E_MEM. Память нулями ядро заполняет само. */
+typedef struct blit_io {
+    void * user;
+    void * (*mem_alloc)(void * user, uint32_t size);
+    void (*mem_free)(void * user, void * p, uint32_t size);
+    void (*kd_read)(void * user, int page, uint16_t addr, uint16_t len, uint8_t * buf);
+    void (*kd_write)(void * user, int page, uint16_t addr, uint16_t len, const uint8_t * buf);
+} blit_io;
+
+/* Модель скорости ESP: условное время в наносекундах. Ядро копит его в ctx->cost_ns; blit_run останавливается,
+ * когда истратит бюджет. Числа -- прикидка (SPI 8 МГц ~ 1 мкс/байт, QSPI в PSRAM платы ~ 4 МБ/с). */
+typedef struct blit_cost {
+    uint32_t cmd;        /* разбор команды */
+    uint32_t ring_byte;  /* байт кольца по SPI */
+    uint32_t kd_byte;    /* байт квазидиска по SPI (промах кэша, LOADK, ZLOAD) */
+    uint32_t px;         /* точка рисования */
+    uint32_t zx0_byte;   /* байт распаковки ZX0 */
+    uint32_t row_out;    /* строка страницы в PSRAM платы (160 байт по QSPI + сборка) */
+} blit_cost;
+
+typedef struct blit_cfg {
+    uint32_t cache_slots;   /* записей кэша BLITK/ZLOAD (таблица выделяется колбэком), 0 -- 512 */
+    blit_cost cost;         /* 0 во всех полях -- значения по умолчанию (blit_default_cost) */
+} blit_cfg;
+
+/* запись кэша: картинка квазидиска, развёрнутая в точки (или сырая карта fmt 8) */
+typedef struct blit_cache_ent {
+    uint8_t * data;
+    uint32_t size;
+    uint32_t lru;
+    uint16_t addr;
+    uint16_t blocks;     /* блоки квазидиска {p, A15}, из которых читали */
+    uint8_t page, fmt, w, h;   /* w -- колонки, h -- строки (0 = 256) */
+    uint8_t used;
+} blit_cache_ent;
+
+/* ресурс-холст: точки по байту (разряд 7 -- прозрачно, 0..3 -- цвет), строка y -- px[y * w + x] */
+typedef struct blit_res {
+    uint8_t * px;
+    uint16_t w, h;       /* точки, строки */
+    uint8_t clip[4];     /* x0, y0, x1, y1 */
+    uint32_t gen;        /* меняется при любой записи (курсор из ресурса перевыгружается) */
+} blit_res;
+
+typedef struct blit_stat {
+    uint32_t cmds, shows, errors;
+    uint32_t cache_hit, cache_miss, cache_evict;
+    uint64_t px;                 /* нарисованных точек */
+    uint64_t kd_bytes, ring_bytes;
+    uint32_t frame_ns_last;      /* условное время ESP от SHOW до SHOW */
+    uint32_t frame_ns_max;
+    uint32_t rows_out_last;      /* строк страницы, переписанных последним SHOW */
+} blit_stat;
+
+typedef struct blit_ctx {
+    blit_io io;
+    blit_cost cost;
+
+    /* кольцо */
+    uint8_t active;              /* INIT был, STOP не был */
+    uint8_t halted;              /* неизвестная команда или плохой указатель: ждём STOP/INIT */
+    uint8_t page, pend_page;     /* страница кольца; страница из ящика (80h|p) до INIT */
+    uint16_t base;               /* адрес кольца n * 1000h */
+    uint16_t rp, rp_hdr;         /* указатель чтения; что записано в заголовок */
+    uint16_t wp;                 /* последний прочитанный указатель записи */
+    uint8_t err;                 /* код первой ошибки */
+
+    /* разбор: команда целиком в cmd[], полезная нагрузка (PUT, PUTR, ZPUT) -- в pay */
+    uint8_t cmd[16];
+    uint8_t cmd_len;             /* байт заголовка команды уже взято (0 -- ждём новую) */
+    uint8_t in_payload;
+    uint8_t * pay;
+    uint32_t pay_len, pay_got, pay_cap;
+    uint8_t pay_err;             /* нагрузку только пропускаем: ошибка уже в заголовке */
+
+    /* холст */
+    uint8_t * cv;                /* 256 x 256, cv[y * 256 + x] */
+    uint8_t * z;                 /* 256 x 256 */
+    uint8_t * page_out[2];       /* страницы выгрузки: 256 строк x 160 байт */
+    uint8_t * scratch;           /* 64 КБ: COPY, BLIT ресурса в себя */
+    uint8_t cv_clip[4];
+    uint8_t dst;                 /* FFh -- холст, иначе ресурс */
+    uint8_t cv_dirty[32];        /* строки холста, менявшиеся с прошлого SHOW */
+    uint8_t stale[2][32];        /* строки страницы k, отставшие от холста */
+    uint8_t odirty[2][32];       /* строки страницы k, изменённые с прошлой выгрузки */
+    uint8_t shown;               /* показываемая страница */
+
+    /* курсор: из заголовка; что было в выгрузке страницы k */
+    uint8_t cur_x, cur_y, cur_s;
+    struct { uint8_t x, y, s, valid; uint16_t w, h; uint32_t gen; } cur_last[2];
+
+    blit_res res[BLIT_NRES];
+
+    blit_cache_ent * cache;
+    uint32_t cache_slots;
+    uint32_t lru_clock;
+
+    /* окно чтения квазидиска (256 байт) */
+    uint8_t win[256];
+    int win_page;
+    uint16_t win_addr;
+    uint16_t rd_blocks;          /* блоки, задетые текущим чтением */
+
+    uint32_t mem_used, mem_peak;
+    uint64_t cost_ns;            /* условное время ESP с пуска */
+    uint64_t frame_start_ns;
+    blit_stat st;
+} blit_ctx;
+
+void blit_default_cost(blit_cost * c);
+
+/* 0 -- готово, иначе BLIT_E_MEM */
+int blit_init(blit_ctx * ctx, const blit_io * io, const blit_cfg * cfg);
+void blit_done(blit_ctx * ctx);
+
+/* байт почтового ящика: 80h|p -- страница кольца, 90h|n -- INIT (кольцо с n * 1000h), FFh -- STOP */
+void blit_mbox(blit_ctx * ctx, uint8_t b);
+/* процессор писал в блок {p, A15}: block = p * 2 + A15 (0..15) */
+void blit_kd_dirty(blit_ctx * ctx, int block);
+/* до max_cmds команд (0 -- без предела), пока не истрачен budget_ns условного времени (0 -- без предела) и в
+ * кольце есть целые команды. Команда выполняется целиком; сколько команд за вызов -- на результат не влияет */
+uint32_t blit_run(blit_ctx * ctx, uint32_t max_cmds, uint32_t budget_ns);
+/* в кольце нет невыполненных команд (после blit_run) */
+int blit_idle(blit_ctx * ctx);
+
+/* курсор из заголовка кольца (blit_run читает его и сам) */
+void blit_cursor_poll(blit_ctx * ctx);
+/* забрать карту строк страницы k (32 байта, разряд r & 7 байта r >> 3), изменённых с прошлой выгрузки,
+ * включая строки курсора, если он сдвинулся; карта страницы после этого пустая */
+void blit_page_dirty(blit_ctx * ctx, int k, uint8_t map[32]);
+/* строка памяти r страницы k в виде для ПЛИС, с курсором поверх */
+void blit_row(blit_ctx * ctx, int k, int r, uint8_t out[BLIT_ROW_BYTES]);
+/* показываемая страница (после SHOW) */
+static inline int blit_shown(const blit_ctx * ctx) { return ctx->shown; }
+/* занято памяти колбэка, байт */
+static inline uint32_t blit_mem_used(const blit_ctx * ctx) { return ctx->mem_used; }
+
+#ifdef __cplusplus
+}
+#endif
+#endif
