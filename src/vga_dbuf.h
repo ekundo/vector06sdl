@@ -201,6 +201,22 @@ struct VgaDbuf {
         if (layer_on)                                // сведение со слоем блиттера
             for (int i = 0; i < 256 * 256; ++i) if (layer_mask[i]) out0[i] = layer[i] & 15;
     }
+
+    // кадр VGA на место картинки телевизионного кадра (основное окно оболочки показывает VGA): px -- кадр TV
+    // W x H в формате палитры pal (io.Palette), рамка border точек слева; строка кадра ty = строка растра - (312 - H),
+    // картинка -- строки растра 40..295, по 512 точек (точка VGA -- две)
+    void compose(uint32_t * px, int W, int H, int border, const uint32_t * pal)
+    {
+        static uint8_t idx[256 * 256];
+        render(idx);
+        for (int y = 0; y < 256; ++y) {
+            int ty = 40 + y - (312 - H);
+            if (ty < 0 || ty >= H) continue;
+            uint32_t * d = px + (size_t)ty * W + border;
+            const uint8_t * s = idx + y * 256;
+            for (int x = 0; x < 256 && border + 2 * x + 1 < W; ++x) d[2 * x] = d[2 * x + 1] = pal[s[x]];
+        }
+    }
 };
 
 extern VgaDbuf g_vga;

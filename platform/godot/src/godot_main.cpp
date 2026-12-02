@@ -6,6 +6,7 @@
 
 #include "memory.h"
 #include "vio.h"
+#include "vga_dbuf.h"
 #include "tv.h"
 #include "board.h"
 #include "emulator.h"
@@ -188,6 +189,12 @@ godot_variant V06X_Init(godot_object* p_instance, void* p_method_data,
     io.combo.clock = []() -> size_t { return board.get_cycles(); };
     io.enable_combolite();
     board.hooks.device_frame = []() { io.combo.frame(board.get_frame_no()); cmd_tap_frame(); };
+    // ComboLite rev5: двойной буфер VGA (порт 3Fh, src/vga_dbuf.h). V06X_VGA=1 -- плата есть, основное окно
+    // показывает её кадр VGA вместо телевизионного; V06X_VGA_EXACT=1 -- картинка по строкам, как у платы
+    if (const char * e = getenv("V06X_VGA")) if (*e == '1') {
+        g_vga.present = true; g_vga.ram = memory.buffer();
+        const char * x = getenv("V06X_VGA_EXACT"); g_vga.exact = x && *x == '1';
+    }
 
     board.reset(Board::ResetMode::BLKVVOD);
     v->autostart_armed = Options.autostart;
@@ -1372,4 +1379,13 @@ void bootstrap_scriptnik()
     if (script_size) {
         scriptnik->start();
     }
+}
+
+// кадр VGA платы на место картинки TV (Emulator::export_pixel_bytes)
+void vga_compose_godot(uint8_t * dst)
+{
+    if (!g_vga.present) return;
+    uint32_t pal[16];
+    for (int i = 0; i < 16; ++i) pal[i] = io.Palette(i);
+    g_vga.compose((uint32_t *)dst, Options.screen_width, Options.screen_height, Options.border_width, pal);
 }
