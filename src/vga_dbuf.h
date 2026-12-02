@@ -48,6 +48,8 @@ struct VgaDbuf {
     uint8_t half[2][0x8000];         // половины платы (по строкам; раскладка Memory::bytes: (адрес<<2)|план)
     uint8_t strict[2][0x8000];       // снимок в момент OUT (exact = false)
     uint8_t snap_scroll[2] = {0xff, 0xff};
+    bool snap_m512[2] = {false, false};      // режим 512 «Вектора» (порт 02h, разряд 4) в момент снимка
+    bool m512_now = false;
     bool snap_full[2] = {true, true};// половина целиком грязная (после входа)
     // VGA без режима: строки по лучу
     uint8_t beam[256][128], beam_done[256][128];
@@ -129,6 +131,7 @@ struct VgaDbuf {
         if (layer_on && blit.wait_esp) t = blit.drain(t);
         q = par ^ 1;
         lsnap_on[q] = layer_on;
+        snap_m512[q] = m512_now;
         if (layer_on) blit.snapshot(lsnap[q]);
         snap_scroll[q] = (uint8_t)scroll_now;
         memcpy(strict[q], ram + 0x8000, 0x8000);
@@ -206,8 +209,9 @@ struct VgaDbuf {
     }
 
     // каждую команду (Board::single_step): проход снимка по строкам; строки VGA без режима -- по лучу
-    void step(uint64_t cycles, int raster_line, int scroll)
+    void step(uint64_t cycles, int raster_line, int scroll, bool m512 = false)
     {
+        m512_now = m512;
         now = cycles; scroll_now = scroll;
         if (phase) update();
         if (blit_setup) blit.advance(now);
@@ -223,9 +227,18 @@ struct VgaDbuf {
     }
 
     // кадр VGA 256x256: индексы цветов (разряд 3 -- план 8000h, ... разряд 0 -- план E000h)
-    void render(uint8_t * idx)
+    // кадр VGA 256x256 (режим 256): индексы цветов
+    void render(uint8_t * idx) { render_any(idx, false); }
+
+    // кадр VGA 512x256: в режиме 512 «Вектора» (hdl/vid_play.v) чётная точка -- {0, 0, C000h, E000h} (палитра 0..3),
+    // нечётная -- {8000h, A000h, 0, 0} (0/4/8/12); в режиме 256 точка 256 -- две одинаковые точки 512
+    void render512(uint8_t * idx) { render_any(idx, true); }
+    bool shown_m512() { update(); return (mode && n_shown) ? snap_m512[par] : m512_now; }
+
+    void render_any(uint8_t * idx, bool w512)
     {
         update();
+        bool m512 = shown_m512();
         const uint8_t * src = exact ? half[par] : strict[par];
         bool snap = mode && n_shown;
         // слой: в режиме буфера -- снятый с половиной; без режима -- показываемая страница сейчас
@@ -247,25 +260,29 @@ struct VgaDbuf {
                     p0 = BlitHost::merge(p0, lr, c, 0); p1 = BlitHost::merge(p1, lr, c, 1);
                     p2 = BlitHost::merge(p2, lr, c, 2); p3 = BlitHost::merge(p3, lr, c, 3);
                 }
-                for (int b = 7; b >= 0; --b)
-                    *idx++ = (uint8_t)(((p0 >> b) & 1) << 3 | ((p1 >> b) & 1) << 2 | ((p2 >> b) & 1) << 1 | ((p3 >> b) & 1));
+                for (int b = 7; b >= 0; --b) {
+                    uint8_t i4 = (uint8_t)(((p0 >> b) & 1) << 3 | ((p1 >> b) & 1) << 2 | ((p2 >> b) & 1) << 1 | ((p3 >> b) & 1));
+                    if (!w512) *idx++ = i4;
+                    else if (m512) { *idx++ = i4 & 3; *idx++ = i4 & 12; }
+                    else { *idx++ = i4; *idx++ = i4; }
+                }
             }
         }
     }
 
     // кадр VGA на место картинки телевизионного кадра (основное окно оболочки показывает VGA): px -- кадр TV
     // W x H в формате палитры pal (io.Palette), рамка border точек слева; строка кадра ty = строка растра - (312 - H),
-    // картинка -- строки растра 40..295, по 512 точек (точка VGA -- две)
+    // картинка -- строки растра 40..295, по 512 точек (кадр VGA 512, в режиме 256 точка VGA -- две)
     void compose(uint32_t * px, int W, int H, int border, const uint32_t * pal)
     {
-        static uint8_t idx[256 * 256];
-        render(idx);
+        static uint8_t idx[512 * 256];
+        render512(idx);
         for (int y = 0; y < 256; ++y) {
             int ty = 40 + y - (312 - H);
             if (ty < 0 || ty >= H) continue;
             uint32_t * d = px + (size_t)ty * W + border;
-            const uint8_t * s = idx + y * 256;
-            for (int x = 0; x < 256 && border + 2 * x + 1 < W; ++x) d[2 * x] = d[2 * x + 1] = pal[s[x]];
+            const uint8_t * s = idx + y * 512;
+            for (int x = 0; x < 512 && border + x < W; ++x) d[x] = pal[s[x]];
         }
     }
 };

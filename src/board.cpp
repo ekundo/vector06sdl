@@ -395,7 +395,7 @@ void Board::single_step(bool update_screen)
 
     auto v_cycles = i8080_instruction(&this->last_opcode);
     total_v_cycles += v_cycles;
-    if (g_vga.present) g_vga.step(total_v_cycles, filler.get_raster_line(), io.ScrollStart());
+    if (g_vga.present) g_vga.step(total_v_cycles, filler.get_raster_line(), io.ScrollStart(), io.Mode512());
     this->instr_time += v_cycles;
 
     int commit_time = -1, commit_time_pal = -1;

@@ -7,6 +7,11 @@
 #define T_BIT     0x80               /* точка прозрачна */
 #define F_RAW     0x100              /* внутренний флаг рисования: байт как есть (COPY) */
 
+/* режим 512 (ред. 3.7): колонка -- 16 точек; x без флагов (FILL, COPY, PUT, ZFILL, LOADK, PUTR, sx у BLIT, CLIP,
+ * курсор) -- парами точек; точка -- 2 разряда */
+static int cpx(const blit_ctx * c) { return c->mode ? 16 : 8; }
+static int xu(const blit_ctx * c, int x) { return c->mode ? x * 2 : x; }
+
 /* ------------------------------------------------------------------ память */
 
 static void cache_drop(blit_ctx * c, blit_cache_ent * e)
@@ -353,7 +358,29 @@ static int fmt_ok(int fmt, int allow8)
 }
 
 /* картинку (fmt 0..4, 50h..54h) из s -- в новый буфер точек *pix (w*8 x h); 0 -- готово */
+static int load_image256(blit_ctx * c, src_t * s, int fmt, uint32_t w, uint32_t h, uint8_t ** pix);
+
+/* картинка в точках режима: в 512 каждая точка 256 (индекс i, признак T) -- пара: чётная i & 3, нечётная i >> 2
+ * (левая -- планы C000h/E000h, правая -- 8000h/A000h); прозрачность пары -- как у точки 256 (ред. 3.7) */
 static int load_image(blit_ctx * c, src_t * s, int fmt, uint32_t w, uint32_t h, uint8_t ** pix)
+{
+    uint8_t * p8, * p16;
+    uint32_t i, n = w * 8 * h;
+    int e = load_image256(c, s, fmt, w, h, &p8);
+    if (e || !c->mode) { *pix = p8; return e; }
+    p16 = (uint8_t *)xalloc(c, n * 2);
+    if (!p16) { xfree(c, p8, n); *pix = 0; return BLIT_E_MEM; }
+    for (i = 0; i < n; ++i) {
+        uint8_t v = p8[i], t = v & T_BIT;
+        p16[2 * i] = (uint8_t)(t | (v & 3));
+        p16[2 * i + 1] = (uint8_t)(t | ((v >> 2) & 3));
+    }
+    xfree(c, p8, n);
+    *pix = p16;
+    return 0;
+}
+
+static int load_image256(blit_ctx * c, src_t * s, int fmt, uint32_t w, uint32_t h, uint8_t ** pix)
 {
     uint32_t sz = w * 8 * h;
     int e;
@@ -456,8 +483,8 @@ static const uint8_t * kd_image(blit_ctx * c, int page, uint16_t addr, int fmt, 
     c->rd_blocks = 0;
     *err = load_image(c, &s, fmt, (uint32_t)w, rows_of((uint8_t)h), &pix);
     if (*err) return 0;
-    e = cache_put(c, page, addr, fmt, w, h, pix, (uint32_t)w * 8 * rows_of((uint8_t)h), c->rd_blocks);
-    if (!e) { xfree(c, pix, (uint32_t)w * 8 * rows_of((uint8_t)h)); *err = BLIT_E_MEM; return 0; }
+    e = cache_put(c, page, addr, fmt, w, h, pix, (uint32_t)(w * cpx(c)) * rows_of((uint8_t)h), c->rd_blocks);
+    if (!e) { xfree(c, pix, (uint32_t)(w * cpx(c)) * rows_of((uint8_t)h)); *err = BLIT_E_MEM; return 0; }
     return pix;
 }
 
@@ -474,15 +501,16 @@ typedef struct tgt_t {
 static int tgt_get(blit_ctx * c, tgt_t * t)
 {
     memset(t, 0, sizeof *t);
-    if (c->dst == 0xff) { t->px = c->cv; t->w = 256; t->h = 256; t->clip = c->cv_clip; t->canvas = 1; return 0; }
+    if (c->dst == 0xff) { t->px = c->cv; t->w = c->cw; t->h = 256; t->clip = c->cv_clip; t->canvas = 1; return 0; }
     if (c->dst >= BLIT_NRES || !c->res[c->dst].px) return BLIT_E_RES;
     t->r = &c->res[c->dst];
     t->px = t->r->px; t->w = t->r->w; t->h = t->r->h; t->clip = t->r->clip;
     return 0;
 }
 
-static int clip_ok(const uint8_t * cl, int x, int y)
+static int clip_ok(const blit_ctx * c, const uint8_t * cl, int x, int y)
 {
+    if (c->mode) x >>= 1;                  /* 512: окно парами точек, x0*2 .. x1*2+1 */
     if (x < cl[0] || x > cl[2]) return 0;
     if (cl[1] <= cl[3]) return y >= cl[1] && y <= cl[3];
     return y >= cl[1] || y <= cl[3];       /* выбор: y0 > y1 -- окно через строку 0 (прокрутка) */
@@ -536,15 +564,15 @@ static void draw(blit_ctx * c, tgt_t * t, const sview * s, const sview * m, int 
             uint8_t v;
             if (tx < 0) continue;                  /* X_NEG: левее холста */
             if (tx >= t->w) break;
-            if (!clip_ok(t->clip, tx, ty)) continue;
+            if (!clip_ok(c, t->clip, tx, ty)) continue;
             si = (f & BLIT_F_MIRROR) ? wpx - 1 - i : i;
             v = sr[si];
             if (f & F_RAW) { tr[tx] = v; touched = 1; ++n; continue; }
             if ((f & BLIT_F_TRANSP) && (v & T_BIT)) continue;
             if (mr && (mr[si] & T_BIT)) continue;
-            if (zt && c->z[ty * 256 + tx] > d) continue;
-            tr[tx] = (f & BLIT_F_ERASE) ? T_BIT : (uint8_t)(v & 15);
-            if (zw) c->z[ty * 256 + tx] = (uint8_t)d;
+            if (zt && c->z[ty * c->cw + tx] > d) continue;
+            tr[tx] = (f & BLIT_F_ERASE) ? T_BIT : (uint8_t)(v & (c->mode ? 3 : 15));
+            if (zw) c->z[ty * c->cw + tx] = (uint8_t)d;
             touched = 1; ++n;
         }
         if (touched) tgt_touch(c, t, ty);
@@ -555,19 +583,39 @@ static void draw(blit_ctx * c, tgt_t * t, const sview * s, const sview * m, int 
 
 /* ------------------------------------------------------------------ страницы выгрузки и курсор */
 
-static void gen_row(const uint8_t * cv, uint8_t * out)
+/* точка холста в строку выгрузки: колонка col, разряд b; в 512 -- половина пары (odd: правая, планы 8000h/A000h) */
+static void put_px(uint8_t * out, int col, int b, int mode, int odd, uint8_t v)
 {
-    int col, b;
-    for (col = 0; col < 32; ++col) {
-        uint8_t m = 0, p[4] = { 0, 0, 0, 0 };
-        for (b = 7; b >= 0; --b) {
-            uint8_t v = cv[col * 8 + (7 - b)];
-            if (v & T_BIT) continue;
-            m |= (uint8_t)(1u << b);
-            p[0] |= (uint8_t)(((v >> 3) & 1) << b); p[1] |= (uint8_t)(((v >> 2) & 1) << b);
-            p[2] |= (uint8_t)(((v >> 1) & 1) << b); p[3] |= (uint8_t)((v & 1) << b);
-        }
-        out[col * 5] = m; out[col * 5 + 1] = p[0]; out[col * 5 + 2] = p[1]; out[col * 5 + 3] = p[2]; out[col * 5 + 4] = p[3];
+    uint8_t * q = out + col * 6, bit = (uint8_t)(1u << b);
+    if (!mode) {
+        q[0] |= bit; q[3] |= bit;
+        q[1] = (uint8_t)((q[1] & ~bit) | (((v >> 3) & 1) << b)); q[2] = (uint8_t)((q[2] & ~bit) | (((v >> 2) & 1) << b));
+        q[4] = (uint8_t)((q[4] & ~bit) | (((v >> 1) & 1) << b)); q[5] = (uint8_t)((q[5] & ~bit) | ((v & 1) << b));
+    } else if (odd) {
+        q[0] |= bit;
+        q[1] = (uint8_t)((q[1] & ~bit) | (((v >> 1) & 1) << b)); q[2] = (uint8_t)((q[2] & ~bit) | ((v & 1) << b));
+    } else {
+        q[3] |= bit;
+        q[4] = (uint8_t)((q[4] & ~bit) | (((v >> 1) & 1) << b)); q[5] = (uint8_t)((q[5] & ~bit) | ((v & 1) << b));
+    }
+}
+
+/* точка x режима -> колонка, разряд, половина пары */
+static void px_pos(int mode, int x, int * col, int * b, int * odd)
+{
+    if (!mode) { *col = x >> 3; *b = 7 - (x & 7); *odd = 0; }
+    else { *col = x >> 4; *b = 7 - ((x >> 1) & 7); *odd = x & 1; }
+}
+
+static void gen_row(const blit_ctx * c, const uint8_t * cv, uint8_t * out)
+{
+    int x, col, b, odd;
+    memset(out, 0, BLIT_ROW_BYTES);
+    for (x = 0; x < c->cw; ++x) {
+        uint8_t v = cv[x];
+        if (v & T_BIT) continue;
+        px_pos(c->mode, x, &col, &b, &odd);
+        put_px(out, col, b, c->mode, odd, v);
     }
 }
 
@@ -579,7 +627,7 @@ static void do_show(blit_ctx * c)
     for (r = 0; r < 256; ++r) {
         uint8_t bit = (uint8_t)(1u << (r & 7));
         if (!(c->stale[k][r >> 3] & bit)) continue;
-        gen_row(c->cv + r * 256, tmp);
+        gen_row(c, c->cv + r * c->cw, tmp);
         if (memcmp(tmp, c->page_out[k] + r * BLIT_ROW_BYTES, BLIT_ROW_BYTES)) {
             memcpy(c->page_out[k] + r * BLIT_ROW_BYTES, tmp, BLIT_ROW_BYTES);
             c->odirty[k][r >> 3] |= bit;
@@ -598,10 +646,11 @@ static void do_show(blit_ctx * c)
 
 void blit_cursor_poll(blit_ctx * c)
 {
-    uint8_t b[3];
+    uint8_t b[7];
     if (!c->active) return;
-    kd_read(c, c->page, (uint16_t)(c->base + BLIT_H_CURX), 3, b);
-    c->cur_x = b[0]; c->cur_y = b[1]; c->cur_s = b[2];
+    kd_read(c, c->page, (uint16_t)(c->base + BLIT_H_CURX), 7, b);   /* байты 7..13 */
+    c->cur_x = (uint16_t)(c->mode ? (b[0] << 1 | (b[6] & 1)) : b[0]);
+    c->cur_y = b[1]; c->cur_s = b[2];
 }
 
 static int cur_valid(const blit_ctx * c)
@@ -643,16 +692,12 @@ void blit_row(blit_ctx * c, int k, int r, uint8_t out[BLIT_ROW_BYTES])
         if (j < cr->h) {
             const uint8_t * row = cr->px + (size_t)(cr->h - 1 - j) * cr->w;
             for (i = 0; i < cr->w; ++i) {
-                int x = c->cur_x + i, col, b, q;
+                int x = c->cur_x + i, col, b, odd;
                 uint8_t v = row[i];
-                if (x > 255) break;
+                if (x >= c->cw) break;
                 if (v & T_BIT) continue;
-                col = x >> 3; b = 7 - (x & 7);
-                out[col * 5] |= (uint8_t)(1u << b);
-                for (q = 0; q < 4; ++q) {
-                    uint8_t bit = (uint8_t)((v >> (3 - q)) & 1);
-                    out[col * 5 + 1 + q] = (uint8_t)((out[col * 5 + 1 + q] & ~(1u << b)) | (unsigned)(bit << b));
-                }
+                px_pos(c->mode, x, &col, &b, &odd);
+                put_px(out, col, b, c->mode, odd, v);
             }
         }
     }
@@ -688,17 +733,20 @@ static int res_store(blit_ctx * c, int r, const uint8_t * pix, int wpx, int h, i
     return 0;
 }
 
+/* карта глубины: 1 разряд маски на точку 256 (в 512 -- на пару), байт глубины на колонку */
 static void zmap_apply(blit_ctx * c, const uint8_t * b)
 {
     int r0 = b[0], nr = b[1], k, x;
-    memset(c->z, 0, 0x10000);
+    memset(c->z, 0, (size_t)c->cw * 256);
     for (k = 0; k < nr; ++k) {
         int row = (r0 - k) & 255;
         const uint8_t * m = b + 2 + k * 32, * d = b + 2 + nr * 32 + k * 32;
-        for (x = 0; x < 256; ++x)
-            c->z[row * 256 + x] = ((m[x >> 3] >> (7 - (x & 7))) & 1) ? d[x >> 3] : 0;
+        for (x = 0; x < c->cw; ++x) {
+            int bx = c->mode ? x >> 1 : x;
+            c->z[row * c->cw + x] = ((m[bx >> 3] >> (7 - (bx & 7))) & 1) ? d[bx >> 3] : 0;
+        }
     }
-    c->cost_ns += (uint64_t)c->cost.px * 256u * (uint32_t)nr;
+    c->cost_ns += (uint64_t)c->cost.px * c->cw * (uint32_t)nr;
 }
 
 /* ------------------------------------------------------------------ команды */
@@ -777,25 +825,26 @@ static int exec(blit_ctx * c)
     win_reset(c);                        /* квазидиск мог измениться с прошлой команды */
     switch (b[0]) {
     case BLIT_C_BLIT: {
-        int r = b[1], sx = b[2], sy = b[3], w = b[4], h = (int)rows_of(b[5]), dx = b[6], dy = b[7], f = b[8], k = 9;
-        int d = 0, m = 0;
+        int r = b[1], sx = xu(c, b[2]), sy = b[3], w = b[4], h = (int)rows_of(b[5]), dx = b[6], dy = b[7], f = b[8];
+        int k = 9, d = 0, m = 0, W = b[4] * cpx(c);
         sview s;
         const blit_res * sr;
         if (f & (BLIT_F_ZTEST | BLIT_F_ZWRITE)) d = b[k++];
         if (f & BLIT_F_MASK) m = b[k++];
         if (f & BLIT_F_XNEG) dx -= 256;
+        if (f & BLIT_F_XHI) dx += 256;
         if (r >= BLIT_NRES || !c->res[r].px) return BLIT_E_RES;
         if (!cols_ok(w)) return BLIT_E_SIZE;
         sr = &c->res[r];
-        if (!res_rect_ok(sr->w, sr->h, sx, sy, w * 8, h)) return BLIT_E_SIZE;
+        if (!res_rect_ok(sr->w, sr->h, sx, sy, W, h)) return BLIT_E_SIZE;
         s.px = sr->px; s.stride = sr->w; s.x0 = sx; s.y0 = sy; s.down = 1; s.rows = sr->h;
         if (c->dst == r) {               /* ресурс в себя: источник через scratch */
             int j;
-            for (j = 0; j < h; ++j) memcpy(c->scratch + j * w * 8, srow(&s, j), (size_t)w * 8);
-            s.px = c->scratch; s.stride = w * 8; s.x0 = 0; s.y0 = 0; s.down = 0;
+            for (j = 0; j < h; ++j) memcpy(c->scratch + j * W, srow(&s, j), (size_t)W);
+            s.px = c->scratch; s.stride = W; s.x0 = 0; s.y0 = 0; s.down = 0;
             if (f & BLIT_F_MASK) return BLIT_E_SIZE;   /* выбор: маска при BLIT ресурса в себя не поддержана */
         }
-        return do_blit(c, &s, w * 8, h, dx, dy, f, d, m, 0);
+        return do_blit(c, &s, W, h, dx, dy, f, d, m, 0);
     }
     case BLIT_C_BLITK: {
         int p = b[1] & 7, fmt = b[4], w = b[5], hb = b[6], dx = b[7], dy = b[8], f = b[9], k = 10, d = 0, m = 0;
@@ -805,28 +854,31 @@ static int exec(blit_ctx * c)
         if (f & (BLIT_F_ZTEST | BLIT_F_ZWRITE)) d = b[k++];
         if (f & BLIT_F_MASK) m = b[k++];
         if (f & BLIT_F_XNEG) dx -= 256;
+        if (f & BLIT_F_XHI) dx += 256;
         if (b[1] > 7) return BLIT_E_SIZE;
         if (!cols_ok(w)) return BLIT_E_SIZE;
         if (!fmt_ok(fmt, 0)) return BLIT_E_FMT;
         pix = kd_image(c, p, a, fmt, w, hb, &e);
         if (!pix) return e;
-        s.px = pix; s.stride = w * 8; s.x0 = 0; s.y0 = 0; s.down = 0;
-        return do_blit(c, &s, w * 8, (int)rows_of((uint8_t)hb), dx, dy, f, d, m, 1);
+        s.px = pix; s.stride = w * cpx(c); s.x0 = 0; s.y0 = 0; s.down = 0;
+        return do_blit(c, &s, w * cpx(c), (int)rows_of((uint8_t)hb), dx, dy, f, d, m, 1);
     }
     case BLIT_C_FILL: {
-        int x = b[1], y = b[2], w = b[3], h = (int)rows_of(b[4]), col = b[5], i, j;
+        int x = xu(c, b[1]), y = b[2], w = b[3], h = (int)rows_of(b[4]), col = b[5], i, j;
         tgt_t t;
         uint64_t n = 0;
-        uint8_t v = col == 0xff ? T_BIT : (uint8_t)(col & 15);
+        /* 512: цвет c делится, как точка 256: чётная точка c & 3, нечётная c >> 2 & 3 */
+        uint8_t v = col == 0xff ? T_BIT : (uint8_t)(col & 15), ve = v, vo = v;
+        if (c->mode && col != 0xff) { ve = (uint8_t)(col & 3); vo = (uint8_t)((col >> 2) & 3); }
         if ((e = tgt_get(c, &t))) return e;
         if (!cols_ok(w)) return BLIT_E_SIZE;
         for (j = 0; j < h; ++j) {
             int ty = ymod(y - j, t.h), touched = 0;
-            for (i = 0; i < w * 8; ++i) {
+            for (i = 0; i < w * cpx(c); ++i) {
                 int tx = x + i;
                 if (tx >= t.w) break;
-                if (!clip_ok(t.clip, tx, ty)) continue;
-                t.px[ty * t.w + tx] = v; touched = 1; ++n;
+                if (!clip_ok(c, t.clip, tx, ty)) continue;
+                t.px[ty * t.w + tx] = (tx & 1) ? vo : ve; touched = 1; ++n;
             }
             if (touched) tgt_touch(c, &t, ty);
         }
@@ -834,20 +886,21 @@ static int exec(blit_ctx * c)
         return 0;
     }
     case BLIT_C_COPY: {
-        int sx = b[1], sy = b[2], w = b[3], h = (int)rows_of(b[4]), dx = b[5], dy = b[6], j;
+        int sx = xu(c, b[1]), sy = b[2], w = b[3], h = (int)rows_of(b[4]), dx = xu(c, b[5]), dy = b[6], j;
+        int W = b[3] * cpx(c);
         tgt_t t;
         sview s;
         if ((e = tgt_get(c, &t))) return e;
         if (!cols_ok(w)) return BLIT_E_SIZE;
-        if (!res_rect_ok(t.w, t.h, sx, sy, w * 8, h)) return BLIT_E_SIZE;
+        if (!res_rect_ok(t.w, t.h, sx, sy, W, h)) return BLIT_E_SIZE;
         s.px = t.px; s.stride = t.w; s.x0 = sx; s.y0 = sy; s.down = 1; s.rows = t.h;
-        for (j = 0; j < h; ++j) memcpy(c->scratch + j * w * 8, srow(&s, j), (size_t)w * 8);
-        s.px = c->scratch; s.stride = w * 8; s.x0 = 0; s.y0 = 0; s.down = 0;
-        draw(c, &t, &s, 0, w * 8, h, dx, dy, F_RAW, 0);
+        for (j = 0; j < h; ++j) memcpy(c->scratch + j * W, srow(&s, j), (size_t)W);
+        s.px = c->scratch; s.stride = W; s.x0 = 0; s.y0 = 0; s.down = 0;
+        draw(c, &t, &s, 0, W, h, dx, dy, F_RAW, 0);
         return 0;
     }
     case BLIT_C_PUT: {
-        int x = b[1], y = b[2], w = b[3], hb = b[4], fmt = b[5];
+        int x = xu(c, b[1]), y = b[2], w = b[3], hb = b[4], fmt = b[5], W = b[3] * cpx(c);
         uint8_t * pix;
         src_t src;
         sview s;
@@ -857,10 +910,10 @@ static int exec(blit_ctx * c)
         memset(&src, 0, sizeof src);
         src.c = c; src.mem = c->pay; src.len = c->pay_len;
         if ((e = load_image(c, &src, fmt, (uint32_t)w, rows_of((uint8_t)hb), &pix))) return e;
-        s.px = pix; s.stride = w * 8; s.x0 = 0; s.y0 = 0; s.down = 0;
+        s.px = pix; s.stride = W; s.x0 = 0; s.y0 = 0; s.down = 0;
         /* выбор: PUT рисует с прозрачностью формата (как BLIT с f = 1) */
-        draw(c, &t, &s, 0, w * 8, (int)rows_of((uint8_t)hb), x, y, BLIT_F_TRANSP, 0);
-        xfree(c, pix, (uint32_t)w * 8 * rows_of((uint8_t)hb));
+        draw(c, &t, &s, 0, W, (int)rows_of((uint8_t)hb), x, y, BLIT_F_TRANSP, 0);
+        xfree(c, pix, (uint32_t)W * rows_of((uint8_t)hb));
         return 0;
     }
     case BLIT_C_CLIP: {
@@ -880,42 +933,42 @@ static int exec(blit_ctx * c)
         if (!cols_ok(w)) return BLIT_E_SIZE;
         if (c->res[r].px) { uint8_t keep = c->dst; res_free(c, r); c->dst = keep; }
         p = &c->res[r];
-        p->px = (uint8_t *)xalloc(c, (uint32_t)w * 8 * (uint32_t)h);
+        p->px = (uint8_t *)xalloc(c, (uint32_t)(w * cpx(c)) * (uint32_t)h);
         if (!p->px) { if (c->dst == r) c->dst = 0xff; return BLIT_E_MEM; }
-        memset(p->px, T_BIT, (size_t)w * 8 * (size_t)h);
-        p->w = (uint16_t)(w * 8); p->h = (uint16_t)h;
-        full_clip(p->clip, p->w, p->h);
+        memset(p->px, T_BIT, (size_t)(w * cpx(c)) * (size_t)h);
+        p->w = (uint16_t)(w * cpx(c)); p->h = (uint16_t)h;
+        full_clip(p->clip, w * 8, p->h);
         ++p->gen;
         return 0;
     }
     case BLIT_C_LOADK: {
-        int r = b[1], p = b[2] & 7, fmt = b[5], w = b[6], hb = b[7], x = b[8], y = b[9];
+        int r = b[1], p = b[2] & 7, fmt = b[5], w = b[6], hb = b[7], x = xu(c, b[8]), y = b[9], W = b[6] * cpx(c);
         uint16_t a = (uint16_t)(b[3] | b[4] << 8);
         uint8_t * pix;
         src_t s;
         if (b[2] > 7) return BLIT_E_SIZE;
         if (r >= BLIT_NRES || !c->res[r].px) return BLIT_E_RES;
         if (!cols_ok(w)) return BLIT_E_SIZE;
-        if (!res_rect_ok(c->res[r].w, c->res[r].h, x, y, w * 8, (int)rows_of((uint8_t)hb))) return BLIT_E_SIZE;
+        if (!res_rect_ok(c->res[r].w, c->res[r].h, x, y, W, (int)rows_of((uint8_t)hb))) return BLIT_E_SIZE;
         memset(&s, 0, sizeof s);
         s.c = c; s.kd = 1; s.page = p; s.base = a;
         if ((e = load_image(c, &s, fmt, (uint32_t)w, rows_of((uint8_t)hb), &pix))) return e;
-        e = res_store(c, r, pix, w * 8, (int)rows_of((uint8_t)hb), x, y);
-        xfree(c, pix, (uint32_t)w * 8 * rows_of((uint8_t)hb));
+        e = res_store(c, r, pix, W, (int)rows_of((uint8_t)hb), x, y);
+        xfree(c, pix, (uint32_t)W * rows_of((uint8_t)hb));
         return e;
     }
     case BLIT_C_PUTR: {
-        int r = b[1], fmt = b[2], w = b[3], hb = b[4], x = b[5], y = b[6];
+        int r = b[1], fmt = b[2], w = b[3], hb = b[4], x = xu(c, b[5]), y = b[6], W = b[3] * cpx(c);
         uint8_t * pix;
         src_t s;
         if (r >= BLIT_NRES || !c->res[r].px) return BLIT_E_RES;
         if (!cols_ok(w)) return BLIT_E_SIZE;
-        if (!res_rect_ok(c->res[r].w, c->res[r].h, x, y, w * 8, (int)rows_of((uint8_t)hb))) return BLIT_E_SIZE;
+        if (!res_rect_ok(c->res[r].w, c->res[r].h, x, y, W, (int)rows_of((uint8_t)hb))) return BLIT_E_SIZE;
         memset(&s, 0, sizeof s);
         s.c = c; s.mem = c->pay; s.len = c->pay_len;
         if ((e = load_image(c, &s, fmt, (uint32_t)w, rows_of((uint8_t)hb), &pix))) return e;
-        e = res_store(c, r, pix, w * 8, (int)rows_of((uint8_t)hb), x, y);
-        xfree(c, pix, (uint32_t)w * 8 * rows_of((uint8_t)hb));
+        e = res_store(c, r, pix, W, (int)rows_of((uint8_t)hb), x, y);
+        xfree(c, pix, (uint32_t)W * rows_of((uint8_t)hb));
         return e;
     }
     case BLIT_C_FREE:
@@ -946,13 +999,13 @@ static int exec(blit_ctx * c)
         return 0;
     }
     case BLIT_C_ZFILL: {
-        int x = b[1], y = b[2], w = b[3], h = (int)rows_of(b[4]), v = b[5], i, j;
+        int x = xu(c, b[1]), y = b[2], w = b[3], h = (int)rows_of(b[4]), v = b[5], i, j;
         if (!cols_ok(w)) return BLIT_E_SIZE;
         for (j = 0; j < h; ++j) {
             int ty = (y - j) & 255;
-            for (i = 0; i < w * 8 && x + i < 256; ++i) c->z[ty * 256 + x + i] = (uint8_t)v;
+            for (i = 0; i < w * cpx(c) && x + i < c->cw; ++i) c->z[ty * c->cw + x + i] = (uint8_t)v;
         }
-        c->cost_ns += (uint64_t)c->cost.px * (uint64_t)(w * 8 * h);
+        c->cost_ns += (uint64_t)c->cost.px * (uint64_t)(w * cpx(c) * h);
         return 0;
     }
     case BLIT_C_ZPUT:
@@ -972,8 +1025,8 @@ static int exec(blit_ctx * c)
         uint32_t k;
         for (r = 0; r < BLIT_NRES; ++r) res_free(c, r);
         for (k = 0; k < c->cache_slots; ++k) cache_drop(c, &c->cache[k]);
-        memset(c->cv, T_BIT, 0x10000);
-        memset(c->z, 0, 0x10000);
+        memset(c->cv, T_BIT, (size_t)c->cw * 256);
+        memset(c->z, 0, (size_t)c->cw * 256);
         for (i = 0; i < 32; ++i) c->cv_dirty[i] = 0xff;
         c->dst = 0xff;
         full_clip(c->cv_clip, 256, 256);
@@ -1064,6 +1117,7 @@ int blit_init(blit_ctx * c, const blit_io * io, const blit_cfg * cfg)
     full_clip(c->cv_clip, 256, 256);
     c->cache_slots = (cfg && cfg->cache_slots) ? cfg->cache_slots : 512;
     c->cache = (blit_cache_ent *)xalloc(c, c->cache_slots * (uint32_t)sizeof(blit_cache_ent));
+    c->cw = 256;
     c->cv = (uint8_t *)xalloc(c, 0x10000);
     c->z = (uint8_t *)xalloc(c, 0x10000);
     c->scratch = (uint8_t *)xalloc(c, 0x10000);
@@ -1087,12 +1141,38 @@ void blit_done(blit_ctx * c)
         xfree(c, c->cache, c->cache_slots * (uint32_t)sizeof(blit_cache_ent));
         c->cache = 0;
     }
-    xfree(c, c->cv, 0x10000); c->cv = 0;
-    xfree(c, c->z, 0x10000); c->z = 0;
-    xfree(c, c->scratch, 0x10000); c->scratch = 0;
+    xfree(c, c->cv, (uint32_t)c->cw * 256); c->cv = 0;
+    xfree(c, c->z, (uint32_t)c->cw * 256); c->z = 0;
+    xfree(c, c->scratch, (uint32_t)c->cw * 256); c->scratch = 0;
     xfree(c, c->page_out[0], 256 * BLIT_ROW_BYTES); c->page_out[0] = 0;
     xfree(c, c->page_out[1], 256 * BLIT_ROW_BYTES); c->page_out[1] = 0;
     xfree(c, c->win, BLIT_NWIN * BLIT_WIN); c->win = 0;
+}
+
+/* режим холста по INIT (ред. 3.7): при смене холст, Z и scratch выделяются заново (256: 64 КБ каждый, 512: 128 КБ),
+ * ресурсы и кэш забываются (их точки -- в единицах прежнего режима); 0 -- готово */
+static int set_mode(blit_ctx * c, int mode)
+{
+    int r, i;
+    uint32_t k, n = mode ? 0x20000u : 0x10000u;
+    if (mode == c->mode && c->cv) return 0;
+    for (r = 0; r < BLIT_NRES; ++r) res_free(c, r);
+    for (k = 0; k < c->cache_slots; ++k) cache_drop(c, &c->cache[k]);
+    xfree(c, c->cv, (uint32_t)c->cw * 256); xfree(c, c->z, (uint32_t)c->cw * 256);
+    xfree(c, c->scratch, (uint32_t)c->cw * 256);
+    c->cv = c->z = c->scratch = 0;
+    c->mode = (uint8_t)mode; c->cw = (uint16_t)(mode ? 512 : 256);
+    c->cv = (uint8_t *)xalloc(c, n); c->z = (uint8_t *)xalloc(c, n); c->scratch = (uint8_t *)xalloc(c, n);
+    if (!c->cv || !c->z || !c->scratch) {
+        xfree(c, c->cv, n); xfree(c, c->z, n); xfree(c, c->scratch, n);
+        c->cv = c->z = c->scratch = 0;
+        return BLIT_E_MEM;
+    }
+    memset(c->cv, T_BIT, n);
+    c->dst = 0xff;
+    full_clip(c->cv_clip, 256, 256);
+    for (i = 0; i < 32; ++i) { c->cv_dirty[i] = 0xff; c->stale[0][i] = c->stale[1][i] = 0xff; }
+    return 0;
 }
 
 void blit_mbox(blit_ctx * c, uint8_t v)
@@ -1115,12 +1195,18 @@ void blit_mbox(blit_ctx * c, uint8_t v)
         c->pend_lo = 0;                  /* следующий INIT без A0h/B0h -- снова n * 1000h */
         c->rp = c->rp_hdr = c->wp = 0;
         {   /* кольцо в зеркале видеоОЗУ: r0 и n из заголовка (байты 10, 11), программа пишет их до INIT */
-            uint8_t rv[2];
-            kd_read(c, c->page, (uint16_t)(c->base + BLIT_H_VR0), 2, rv);
+            uint8_t rv[3];
+            kd_read(c, c->page, (uint16_t)(c->base + BLIT_H_VR0), 3, rv);
             c->vr0 = rv[0]; c->vn = rv[1];
             c->ring_len = (uint16_t)(c->vn ? 128u * c->vn : BLIT_RING_DATA);
+            c->err = 0; c->halted = 0; c->active = 1;
+            if (set_mode(c, rv[2] & 1)) {    /* памяти на холст режима нет: ошибка, кольцо не читается */
+                c->active = 0;
+                c->err = BLIT_E_MEM;
+                { uint8_t e = BLIT_E_MEM; hdr_write(c, BLIT_H_ERR, &e, 1); }
+                return;
+            }
         }
-        c->err = 0; c->halted = 0; c->active = 1;
         win_reset(c);
         hdr_write(c, BLIT_H_RP, h, 5);
         blit_cursor_poll(c);

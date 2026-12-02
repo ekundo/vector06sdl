@@ -167,9 +167,12 @@ struct BlitHost {
         // сброс машины не трогает ни ESP, ни ящик (hdl/db_port.v): STOP после сброса программа шлёт сама
     }
 
-    // свод: байт плана p колонки c строки памяти = (процессор & ~маска) | P
+    // свод (ред. 3.7): байт плана p колонки c строки памяти = (процессор & ~M) | P; кусок колонки -- {M01, P0, P1,
+    // M23, P2, P3}: планы 8000h/A000h под M01, C000h/E000h под M23
     static inline uint8_t merge(uint8_t cpu, const uint8_t * lrow, int col, int plane)
     {
-        return (uint8_t)((cpu & (uint8_t)~lrow[col * 5]) | lrow[col * 5 + 1 + plane]);
+        const uint8_t * q = lrow + col * 6;
+        static const int mo[4] = { 0, 0, 3, 3 }, po[4] = { 1, 2, 4, 5 };
+        return (uint8_t)((cpu & (uint8_t)~q[mo[plane]]) | q[po[plane]]);
     }
 };

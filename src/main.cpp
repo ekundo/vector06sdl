@@ -304,6 +304,10 @@ int main(int argc, char ** argv)
                 }
                 snprintf(name, sizeof name, "%s/vga%06d.idx", Options.vga_dump.c_str(), f);   // индексы цветов 256x256
                 if (FILE * o = fopen(name, "wb")) { fwrite(idx, 1, sizeof idx, o); fclose(o); }
+                static uint8_t idx5[512 * 256];                    // кадр VGA 512x256 (режим 512 -- по точкам 512)
+                g_vga.render512(idx5);
+                snprintf(name, sizeof name, "%s/vga%06d.i512", Options.vga_dump.c_str(), f);
+                if (FILE * o = fopen(name, "wb")) { fwrite(idx5, 1, sizeof idx5, o); fclose(o); }
                 printf("vga %d: mode %d ready %u shown %u busyviol %u/%u\n", f, g_vga.mode, g_vga.n_ready, g_vga.n_shown, g_vga.viol_bytes, g_vga.viol_frames);
                 fflush(stdout);
             };
