@@ -465,21 +465,27 @@ static void tgt_touch(blit_ctx * c, tgt_t * t, int y)
     else ++t->r->gen;
 }
 
-/* вид источника: строка j (сверху вниз) -- px + y * stride + x0, где y = y0 + j (картинка) или (y0 - j) & 255 */
-typedef struct sview { const uint8_t * px; int stride, x0, y0, down; } sview;
+/* строка цели или ресурса из h строк: вниз по картинке -- убывание y по модулю h (ред. 3.2, 3.7 п. 3) */
+static int ymod(int y, int h)
+{
+    int r = y % h;
+    return r < 0 ? r + h : r;
+}
+
+/* вид источника: строка j (сверху вниз) -- px + y * stride + x0, где y = y0 + j (картинка) или ymod(y0 - j, rows) */
+typedef struct sview { const uint8_t * px; int stride, x0, y0, down, rows; } sview;
 
 static const uint8_t * srow(const sview * v, int j)
 {
-    int y = v->down ? ((v->y0 - j) & 255) : (v->y0 + j);
+    int y = v->down ? ymod(v->y0 - j, v->rows) : (v->y0 + j);
     return v->px + (size_t)y * (size_t)v->stride + v->x0;
 }
 
-/* прямоугольник ресурса (x, y, wpx, h) по правилу строк памяти: строки y, y-1, ..., y-h+1 */
+/* прямоугольник ресурса (x, y, wpx, h): строки y, y-1, ..., y-h+1 по модулю rh; выше ресурса -- ошибка */
 static int res_rect_ok(int rw, int rh, int x, int y, int wpx, int h)
 {
-    if (x + wpx > rw) return 0;
-    if (rh >= 256) return 1;
-    return y < rh && y - (h - 1) >= 0;
+    (void)y;
+    return x + wpx <= rw && h <= rh;
 }
 
 /* рисование wpx x h в цель с точки (dx, dy) вниз; f -- флаги BLIT (+ F_RAW), d -- глубина */
@@ -490,10 +496,9 @@ static void draw(blit_ctx * c, tgt_t * t, const sview * s, const sview * m, int 
     int zt = t->canvas && (f & BLIT_F_ZTEST), zw = t->canvas && (f & BLIT_F_ZWRITE) && !(f & BLIT_F_ERASE);
     uint64_t n = 0;
     for (j = 0; j < h; ++j) {
-        int ty = (dy - j) & 255, touched = 0;
+        int ty = ymod(dy - j, t->h), touched = 0;
         const uint8_t * sr, * mr = 0;
         uint8_t * tr;
-        if (ty >= t->h) continue;
         sr = srow(s, j);
         if (m) mr = srow(m, j);
         tr = t->px + (size_t)ty * (size_t)t->w;
@@ -646,7 +651,7 @@ static int res_store(blit_ctx * c, int r, const uint8_t * pix, int wpx, int h, i
     if (r >= BLIT_NRES || !c->res[r].px) return BLIT_E_RES;
     p = &c->res[r];
     if (!res_rect_ok(p->w, p->h, x, y, wpx, h)) return BLIT_E_SIZE;
-    for (j = 0; j < h; ++j) memcpy(p->px + (size_t)((y - j) & 255) * p->w + x, pix + (size_t)j * wpx, (size_t)wpx);
+    for (j = 0; j < h; ++j) memcpy(p->px + (size_t)ymod(y - j, p->h) * p->w + x, pix + (size_t)j * wpx, (size_t)wpx);
     ++p->gen;
     c->st.px += (uint64_t)wpx * h;
     c->cost_ns += (uint64_t)c->cost.px * wpx * h;
@@ -688,7 +693,7 @@ static int hdr_len(const uint8_t * b, int n)
     case BLIT_C_LOADK: return 10;
     case BLIT_C_PUTR:  return 9;
     case BLIT_C_FREE:  return 2;
-    case BLIT_C_ZLOAD: return 4;
+    case BLIT_C_ZLOAD: return 5;
     case BLIT_C_ZFILL: return 6;
     case BLIT_C_ZPUT:  return 3;
     case BLIT_C_SHOW: case BLIT_C_RESET: return 1;
@@ -720,7 +725,7 @@ static int do_blit(blit_ctx * c, const sview * s, int wpx, int h, int dx, int dy
         const blit_res * mr;
         if (m >= BLIT_NRES || !c->res[m].px) return BLIT_E_RES;
         mr = &c->res[m];
-        mv.px = mr->px; mv.stride = mr->w; mv.down = 1;
+        mv.px = mr->px; mv.stride = mr->w; mv.down = 1; mv.rows = mr->h;
         if (m_kd) {   /* выбор: маска BLITK -- ресурс m с его левой верхней точки (0, h-1) */
             if (mr->w < wpx || mr->h < h) return BLIT_E_SIZE;
             mv.x0 = 0; mv.y0 = mr->h - 1;
@@ -752,7 +757,7 @@ static int exec(blit_ctx * c)
         if (!cols_ok(w)) return BLIT_E_SIZE;
         sr = &c->res[r];
         if (!res_rect_ok(sr->w, sr->h, sx, sy, w * 8, h)) return BLIT_E_SIZE;
-        s.px = sr->px; s.stride = sr->w; s.x0 = sx; s.y0 = sy; s.down = 1;
+        s.px = sr->px; s.stride = sr->w; s.x0 = sx; s.y0 = sy; s.down = 1; s.rows = sr->h;
         if (c->dst == r) {               /* ресурс в себя: источник через scratch */
             int j;
             for (j = 0; j < h; ++j) memcpy(c->scratch + j * w * 8, srow(&s, j), (size_t)w * 8);
@@ -784,8 +789,7 @@ static int exec(blit_ctx * c)
         if ((e = tgt_get(c, &t))) return e;
         if (!cols_ok(w)) return BLIT_E_SIZE;
         for (j = 0; j < h; ++j) {
-            int ty = (y - j) & 255, touched = 0;
-            if (ty >= t.h) continue;
+            int ty = ymod(y - j, t.h), touched = 0;
             for (i = 0; i < w * 8; ++i) {
                 int tx = x + i;
                 if (tx >= t.w) break;
@@ -804,7 +808,7 @@ static int exec(blit_ctx * c)
         if ((e = tgt_get(c, &t))) return e;
         if (!cols_ok(w)) return BLIT_E_SIZE;
         if (!res_rect_ok(t.w, t.h, sx, sy, w * 8, h)) return BLIT_E_SIZE;
-        s.px = t.px; s.stride = t.w; s.x0 = sx; s.y0 = sy; s.down = 1;
+        s.px = t.px; s.stride = t.w; s.x0 = sx; s.y0 = sy; s.down = 1; s.rows = t.h;
         for (j = 0; j < h; ++j) memcpy(c->scratch + j * w * 8, srow(&s, j), (size_t)w * 8);
         s.px = c->scratch; s.stride = w * 8; s.x0 = 0; s.y0 = 0; s.down = 0;
         draw(c, &t, &s, 0, w * 8, h, dx, dy, F_RAW, 0);
@@ -887,12 +891,13 @@ static int exec(blit_ctx * c)
         if (b[1] >= BLIT_NRES || !c->res[b[1]].px) return BLIT_E_RES;
         res_free(c, b[1]);
         return 0;
-    case BLIT_C_ZLOAD: {
-        int p = b[1] & 7;
+    case BLIT_C_ZLOAD: {                 /* p, адрес, fmt: 8 или 58h (ZX0), ред. 3.2 */
+        int p = b[1] & 7, fmt = b[4];
         uint16_t a = (uint16_t)(b[2] | b[3] << 8);
         blit_cache_ent * ce;
         if (b[1] > 7) return BLIT_E_SIZE;
-        ce = cache_find(c, p, a, 8, 0, 0);
+        if (fmt != 8 && fmt != (BLIT_FMT_ZX0 | 8)) return BLIT_E_FMT;
+        ce = cache_find(c, p, a, fmt, 0, 0);
         if (!ce) {
             uint8_t * buf;
             uint32_t size;
@@ -901,8 +906,8 @@ static int exec(blit_ctx * c)
             memset(&s, 0, sizeof s);
             s.c = c; s.kd = 1; s.page = p; s.base = a;
             c->rd_blocks = 0;
-            if ((e = load_zmap(c, &s, 0, &buf, &size))) return e;
-            ce = cache_put(c, p, a, 8, 0, 0, buf, size, c->rd_blocks);
+            if ((e = load_zmap(c, &s, fmt != 8, &buf, &size))) return e;
+            ce = cache_put(c, p, a, fmt, 0, 0, buf, size, c->rd_blocks);
             if (!ce) { xfree(c, buf, size); return BLIT_E_MEM; }
         }
         zmap_apply(c, ce->data);

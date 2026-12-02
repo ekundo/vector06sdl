@@ -87,7 +87,7 @@ struct VgaDbuf {
         blit.kd_wr = [m](int p, uint16_t a, uint8_t v) { m[kd_idx(p, a)] = v; };
         if (const char * e = getenv("V06X_BLIT")) blitter = *e != '0';
         if (const char * e = getenv("V06X_BLIT_WAIT")) blit.wait_esp = *e != '0';
-        if (const char * e = getenv("V06X_BLIT_MBOX_US")) blit.mbox_us = atoi(e);
+        if (const char * e = getenv("V06X_BLIT_TAKE_US")) blit.take_us = atoi(e);
         blit.esp_alive = blitter;
         blit.init();
     }

@@ -3,12 +3,14 @@
 // Общий для v06x (vga_dbuf.h) и Emu80 (VectorVgaDbuf). Спецификация -- VGA-DBUF-BLIT.md ред. 3, разделы 1, 3.
 //
 // Время ESP: ядро копит условное время команд (blit_cost); здесь оно идёт часами esp_t в тактах машины. ESP
-// берёт следующую команду, когда её часы не впереди машины; кольцо опрашивает раз в poll_us. Байт почтового
-// ящика ESP забирает через mbox_us после OUT (пока не забрала -- разряд m). «Кадр готов» с ожиданием ESP
-// (wait_esp): плата ждёт, пока ESP выполнит кольцо до конца; конец -- esp_t после выполнения.
+// берёт следующую команду, когда её часы не впереди машины; кольцо опрашивает раз в poll_us.
+// Почтовый ящик -- как hdl/db_port.v (b13e63e): очередь на два слова, третье до забора вытесняет самое старое;
+// ESP забирает очередь целиком раз в take_us (2 мс, такт ESP), пока очередь не пуста -- разряд m.
+// «Кадр готов» с ожиданием ESP (wait_esp, ред. 3.2): ESP выполняет кольцо до указателя записи на миг запроса,
+// включая команды после SHOW; в кадр идёт страница последнего SHOW. Конец ожидания -- esp_t после выполнения.
 //
-// Параметры [решить] спецификации -- переключатели: esp_alive (разряд g; 0 -- ящик висит, слой не включается),
-// mbox_us (ящик), wait_esp (ожидание ESP перед снимком в двойном буфере).
+// Переключатели: esp_alive (разряд g; 0 -- ящик висит, слой не включается), take_us (период забора ящика),
+// wait_esp (ожидание ESP перед снимком в двойном буфере -- [решить] спецификации).
 #include <cstdint>
 #include <cstring>
 #include <cstdlib>
@@ -19,7 +21,7 @@
 struct BlitHost {
     // ---- параметры
     bool esp_alive = true;          // разряд g: ESP с блиттером жива
-    int mbox_us = 20;               // ESP забирает байт ящика через столько мкс
+    int take_us = 2000;             // ESP забирает очередь ящика раз в столько мкс
     bool wait_esp = true;           // OUT 3Fh,7: снимок -- после того, как ESP выполнит кольцо
     int poll_us = 250;              // ESP смотрит указатель записи раз в столько мкс, когда кольцо пусто
     uint64_t cpu_hz = 3000000;      // такты машины (часы эмулятора)
@@ -31,10 +33,10 @@ struct BlitHost {
     blit_ctx ctx;
     bool ready_ = false;
     uint16_t dirty = 0;             // блоки {p, A15}, куда писал процессор, ещё не сообщённые ядру
-    bool mbox_full = false;
-    uint8_t mbox_val = 0;
-    uint64_t mbox_at = 0;
-    uint32_t mbox_lost = 0;         // байт ящика записан, пока прошлый не забран (затёрт)
+    int mb_n = 0;                   // слов в очереди ящика (0..2)
+    uint8_t mb_old = 0, mb_new = 0; // раньше записанное и последнее
+    uint64_t mbox_at = 0;           // когда ESP заберёт очередь
+    uint32_t mbox_lost = 0;         // слов, вытесненных третьим до забора
     uint64_t esp_t = 0;             // часы ESP, такты машины
     uint64_t next_poll = 0;
     uint64_t esp_busy_cycles = 0;   // сумма тактов ожидания ESP в «кадр готов»
@@ -69,7 +71,7 @@ struct BlitHost {
             }
         }
         ready_ = blit_init(&ctx, &io, &cfg) == 0;
-        dirty = 0; mbox_full = false; esp_t = 0; next_poll = 0;
+        dirty = 0; mb_n = 0; esp_t = 0; next_poll = 0;
     }
     ~BlitHost() { if (ready_) blit_done(&ctx); }
 
@@ -99,12 +101,13 @@ struct BlitHost {
     void advance(uint64_t now)
     {
         if (!ready_ || !esp_alive) return;
-        if (mbox_full && now >= mbox_at) {
+        if (mb_n && now >= mbox_at) {
             if (esp_t < mbox_at) esp_t = mbox_at;
-            while (esp_t <= mbox_at && one(esp_t)) {}  // ESP доделывает команды до ящика
-            mbox_full = false;
+            while (esp_t <= mbox_at && one(esp_t)) {}  // ESP доделывает команды до забора ящика
             flush_dirty();
-            blit_mbox(&ctx, mbox_val);
+            if (mb_n == 2) blit_mbox(&ctx, mb_old);    // очередь целиком, старшее слово первым
+            blit_mbox(&ctx, mb_new);
+            mb_n = 0;
             next_poll = 0;
         }
         if (now < next_poll || esp_t > now) return;
@@ -119,7 +122,7 @@ struct BlitHost {
     {
         advance(now);
         if (!ready_ || !esp_alive) return now;
-        if (mbox_full) { uint64_t t = mbox_at; advance(t > now ? t : now); }
+        if (mb_n) { uint64_t t = mbox_at; advance(t > now ? t : now); }
         uint64_t t0 = esp_t > now ? esp_t : now;
         esp_t = t0;
         while (one(esp_t)) {}
@@ -133,9 +136,12 @@ struct BlitHost {
     void mbox_write(uint64_t now, uint8_t v)
     {
         advance(now);
-        if (mbox_full) ++mbox_lost;
-        mbox_full = true; mbox_val = v;
-        mbox_at = now + cyc((uint64_t)mbox_us * 1000);
+        if (mb_n == 2) ++mbox_lost;
+        mb_old = mb_new; mb_new = v;
+        if (mb_n < 2) ++mb_n;
+        uint64_t P = cyc((uint64_t)take_us * 1000);
+        if (!P) P = 1;
+        mbox_at = (now / P + 1) * P;            // ближайший забор ESP (такт 2 мс)
         if (!esp_alive) mbox_at = ~0ull;        // никто не заберёт: m висит
     }
 
@@ -143,7 +149,7 @@ struct BlitHost {
     int in_bits(uint64_t now)
     {
         advance(now);
-        return (mbox_full ? 4 : 0) | (esp_alive ? 8 : 0);
+        return (mb_n ? 4 : 0) | (esp_alive ? 8 : 0);
     }
 
     // слой блиттера (показываемая страница, с курсором): 256 строк памяти x 160 байт
@@ -157,8 +163,7 @@ struct BlitHost {
 
     void reset_machine()
     {
-        // сброс машины ESP не сбрасывает (ПЛИС и ESP -- по питанию); ящик пуст
-        mbox_full = false;
+        // сброс машины не трогает ни ESP, ни ящик (hdl/db_port.v): STOP после сброса программа шлёт сама
     }
 
     // свод: байт плана p колонки c строки памяти = (процессор & ~маска) | P
