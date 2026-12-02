@@ -35,7 +35,7 @@ class Board
   private:
     int between;
     int instr_time;
-    size_t total_v_cycles;
+    uint64_t total_v_cycles;   // 64 разряда: при 32-разрядном size_t (wasm32, mingw32) счёт вставал через 2^32 тактов (~24 мин)
     int last_opcode;
     int frame_no;
 
@@ -99,7 +99,7 @@ class Board
     void reset(Board::ResetMode
         blkvvod); // true: power-on reset, false: boot loaded prog
     int get_frame_no() const { return frame_no; }
-    size_t get_cycles() const { return total_v_cycles; }   // такты 3 МГц с пуска
+    uint64_t get_cycles() const { return total_v_cycles; }   // такты 3 МГц с пуска
     void handle_quit();
     bool terminating() const { return io.the_keyboard().terminate; };
     void interrupt(bool on);
