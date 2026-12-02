@@ -79,18 +79,34 @@ static void set_err(blit_ctx * c, int code)
     if (c->active) { uint8_t b = c->err; hdr_write(c, BLIT_H_ERR, &b, 1); }
 }
 
-/* байт квазидиска через окно 256 байт; блоки {p, A15} копятся в rd_blocks (для сброса кэша) */
+static void win_reset(blit_ctx * c)
+{
+    int i;
+    for (i = 0; i < BLIT_NWIN; ++i) c->win_page[i] = -1;
+}
+
+/* байт квазидиска через окна по 512 байт (8 штук, вытесняется самое старое): фон формата 0 (4 плана вперемешку)
+ * читается 64 вызовами на 32 КБ, остальные форматы -- подряд. Блоки {p, A15} копятся в rd_blocks (сброс кэша) */
 static uint8_t kd_byte(blit_ctx * c, int page, uint16_t a)
 {
-    uint16_t w = a & 0xff00;
-    if (c->win_page != page || c->win_addr != w) {
-        c->io.kd_read(c->io.user, page, w, 256, c->win);
-        c->win_page = page; c->win_addr = w;
-        c->cost_ns += (uint64_t)c->cost.kd_byte * 256;
-        c->st.kd_bytes += 256;
+    uint16_t w = (uint16_t)(a & ~(BLIT_WIN - 1));
+    int i, k = -1;
+    for (i = 0; i < BLIT_NWIN; ++i) if (c->win_page[i] == page && c->win_addr[i] == w) { k = i; break; }
+    if (k < 0) {
+        k = 0;
+        for (i = 0; i < BLIT_NWIN; ++i) {
+            if (c->win_page[i] < 0) { k = i; break; }
+            if (c->win_lru[i] < c->win_lru[k]) k = i;
+        }
+        c->io.kd_read(c->io.user, page, w, BLIT_WIN, c->win + k * BLIT_WIN);
+        c->win_page[k] = (int8_t)page; c->win_addr[k] = w;
+        c->cost_ns += c->cost.kd_call + (uint64_t)c->cost.kd_byte * BLIT_WIN;
+        c->st.kd_bytes += BLIT_WIN;
+        ++c->st.kd_calls;
     }
+    c->win_lru[k] = ++c->win_clock;
     c->rd_blocks |= (uint16_t)(1u << (page * 2 + (a >> 15)));
-    return c->win[a & 0xff];
+    return c->win[k * BLIT_WIN + (a & (BLIT_WIN - 1))];
 }
 
 /* источник байтов картинки: квазидиск (страница, база; адрес по модулю 10000h) или буфер */
@@ -144,6 +160,8 @@ static void ring_skip(blit_ctx * c, uint32_t n)
 {
     c->rp = (uint16_t)((c->rp + n) % c->ring_len);
     c->cost_ns += (uint64_t)c->cost.ring_byte * n;
+    c->ring_acc += n;                    /* ESP читает кольцо блоками по 512 байт */
+    while (c->ring_acc >= BLIT_WIN) { c->ring_acc -= BLIT_WIN; c->cost_ns += c->cost.kd_call; }
     c->st.ring_bytes += n;
 }
 
@@ -756,7 +774,7 @@ static int exec(blit_ctx * c)
     const uint8_t * b = c->cmd;
     int e = 0;
     c->cost_ns += c->cost.cmd;
-    c->win_page = -1;                    /* квазидиск мог измениться с прошлой команды */
+    win_reset(c);                        /* квазидиск мог измениться с прошлой команды */
     switch (b[0]) {
     case BLIT_C_BLIT: {
         int r = b[1], sx = b[2], sy = b[3], w = b[4], h = (int)rows_of(b[5]), dx = b[6], dy = b[7], f = b[8], k = 9;
@@ -1023,8 +1041,9 @@ static int step(blit_ctx * c)
 void blit_default_cost(blit_cost * k)
 {
     k->cmd = 2000;          /* 2 мкс на разбор и диспетчер */
-    k->ring_byte = 1000;    /* SPI 8 МГц: байт ~ 1 мкс */
-    k->kd_byte = 1000;
+    k->ring_byte = 100;     /* байт блока SPI сверх цены вызова */
+    k->kd_byte = 100;
+    k->kd_call = 650000;    /* вызов kd_read: блок 512 байт по SPI ~ 0,7 мс вместе с байтами */
     k->px = 20;             /* 240 МГц, ~5 тактов на точку */
     k->zx0_byte = 40;
     k->row_out = 42000;     /* 160 байт по QSPI ~4 МБ/с (40 мкс) + сборка строки */
@@ -1036,9 +1055,9 @@ int blit_init(blit_ctx * c, const blit_io * io, const blit_cfg * cfg)
     memset(c, 0, sizeof *c);
     c->io = *io;
     if (cfg && (cfg->cost.cmd | cfg->cost.ring_byte | cfg->cost.kd_byte | cfg->cost.px | cfg->cost.zx0_byte |
-                cfg->cost.row_out)) c->cost = cfg->cost;
+                cfg->cost.row_out | cfg->cost.kd_call)) c->cost = cfg->cost;
     else blit_default_cost(&c->cost);
-    c->win_page = -1;
+    win_reset(c);
     c->ring_len = BLIT_RING_DATA;
     c->dst = 0xff;
     c->cur_s = 0xff;
@@ -1050,7 +1069,8 @@ int blit_init(blit_ctx * c, const blit_io * io, const blit_cfg * cfg)
     c->scratch = (uint8_t *)xalloc(c, 0x10000);
     c->page_out[0] = (uint8_t *)xalloc(c, 256 * BLIT_ROW_BYTES);
     c->page_out[1] = (uint8_t *)xalloc(c, 256 * BLIT_ROW_BYTES);
-    if (!c->cache || !c->cv || !c->z || !c->scratch || !c->page_out[0] || !c->page_out[1]) { blit_done(c); return BLIT_E_MEM; }
+    c->win = (uint8_t *)xalloc(c, BLIT_NWIN * BLIT_WIN);
+    if (!c->win || !c->cache || !c->cv || !c->z || !c->scratch || !c->page_out[0] || !c->page_out[1]) { blit_done(c); return BLIT_E_MEM; }
     memset(c->cv, T_BIT, 0x10000);
     for (i = 0; i < 32; ++i) c->odirty[0][i] = c->odirty[1][i] = 0xff;   /* первая выгрузка -- целиком */
     return 0;
@@ -1072,6 +1092,7 @@ void blit_done(blit_ctx * c)
     xfree(c, c->scratch, 0x10000); c->scratch = 0;
     xfree(c, c->page_out[0], 256 * BLIT_ROW_BYTES); c->page_out[0] = 0;
     xfree(c, c->page_out[1], 256 * BLIT_ROW_BYTES); c->page_out[1] = 0;
+    xfree(c, c->win, BLIT_NWIN * BLIT_WIN); c->win = 0;
 }
 
 void blit_mbox(blit_ctx * c, uint8_t v)
@@ -1083,21 +1104,24 @@ void blit_mbox(blit_ctx * c, uint8_t v)
         return;
     }
     if ((v & 0xf0) == 0x80) { c->pend_page = v & 7; return; }
+    if ((v & 0xf0) == 0xa0) { c->pend_lo = (uint8_t)((c->pend_lo & 0x0f) | (v & 15) << 4); return; }   /* A11..A8 */
+    if ((v & 0xf0) == 0xb0) { c->pend_lo = (uint8_t)((c->pend_lo & 0xf0) | (v & 15)); return; }        /* A7..A4 */
     if ((v & 0xf0) == 0x90) {            /* INIT */
         uint8_t h[5] = { 0, 0, 0, 0, BLIT_VERSION };
         pay_release(c);
         c->cmd_len = 0;
         c->page = c->pend_page;
-        c->base = (uint16_t)((v & 15) << 12);
+        c->base = (uint16_t)((v & 15) << 12 | c->pend_lo << 4);
+        c->pend_lo = 0;                  /* следующий INIT без A0h/B0h -- снова n * 1000h */
         c->rp = c->rp_hdr = c->wp = 0;
         {   /* кольцо в зеркале видеоОЗУ: r0 и n из заголовка (байты 10, 11), программа пишет их до INIT */
             uint8_t rv[2];
-            kd_read(c, c->pend_page, (uint16_t)(((v & 15) << 12) + BLIT_H_VR0), 2, rv);
+            kd_read(c, c->page, (uint16_t)(c->base + BLIT_H_VR0), 2, rv);
             c->vr0 = rv[0]; c->vn = rv[1];
             c->ring_len = (uint16_t)(c->vn ? 128u * c->vn : BLIT_RING_DATA);
         }
         c->err = 0; c->halted = 0; c->active = 1;
-        c->win_page = -1;
+        win_reset(c);
         hdr_write(c, BLIT_H_RP, h, 5);
         blit_cursor_poll(c);
     }
@@ -1107,7 +1131,7 @@ void blit_kd_dirty(blit_ctx * c, int block)
 {
     uint32_t i;
     uint16_t bit = (uint16_t)(1u << (block & 15));
-    c->win_page = -1;
+    win_reset(c);
     for (i = 0; i < c->cache_slots; ++i) if (c->cache[i].used && (c->cache[i].blocks & bit)) cache_drop(c, &c->cache[i]);
 }
 
@@ -1118,6 +1142,7 @@ uint32_t blit_run(blit_ctx * c, uint32_t max_cmds, uint32_t budget_ns)
     if (!c->active || c->halted) return 0;
     blit_cursor_poll(c);
     if (!read_wp(c)) return 0;
+    if (c->io.kd_sync) c->io.kd_sync(c->io.user);   /* ESP: карта изменённых блоков -> blit_kd_dirty */
     for (;;) {
         int r;
         if (max_cmds && n >= max_cmds) break;

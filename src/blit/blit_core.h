@@ -7,7 +7,8 @@
  *
  * Как крутить (ESP или эмулятор):
  *   blit_init(ctx, &io, &cfg)          -- один раз; выделяет холст, Z, две страницы выгрузки
- *   blit_mbox(ctx, byte)               -- байт почтового ящика (OUT 3Fh, 80h..FFh): 80h|p, 90h|n = INIT, FFh = STOP
+ *   blit_mbox(ctx, byte)               -- слово ящика (OUT 3Fh, 80h..FFh): 80h|p; A0h|A11..A8, B0h|A7..A4 (заголовок
+ *                                         с точностью до 16 байт, необязательно); 90h|A15..A12 = INIT; FFh = STOP
  *   blit_kd_dirty(ctx, block)          -- процессор писал в блок квазидиска {p, A15} (0..15): кэш BLITK сбросить
  *   blit_run(ctx, max_cmds, budget_ns) -- выполнить порцию команд кольца; вернёт, сколько выполнено
  *   blit_page_dirty(ctx, k, map)       -- забрать карту строк страницы k, изменённых с прошлой выгрузки
@@ -32,6 +33,8 @@ extern "C" {
 #define BLIT_RING_HDR    16         /* заголовок */
 #define BLIT_RING_DATA   (BLIT_RING_SIZE - BLIT_RING_HDR)   /* 4080 байт данных по кругу */
 #define BLIT_ROW_BYTES   160        /* строка выгрузки: 32 колонки x 5 байт */
+#define BLIT_NWIN        8          /* окна чтения квазидиска: 8 x 512 байт, сброс на каждой команде */
+#define BLIT_WIN         512
 
 /* заголовок кольца (смещения) */
 #define BLIT_H_WP        0          /* указатель записи, 2 байта, младший первым (процессор) */
@@ -90,6 +93,9 @@ typedef struct blit_io {
     void (*mem_free)(void * user, void * p, uint32_t size);
     void (*kd_read)(void * user, int page, uint16_t addr, uint16_t len, uint8_t * buf);
     void (*kd_write)(void * user, int page, uint16_t addr, uint16_t len, const uint8_t * buf);
+    /* после удачного чтения указателя записи, до выполнения команд: ESP опрашивает карту изменённых блоков ПЛИС и
+     * зовёт blit_kd_dirty (из колбэка можно). NULL -- не вызывать */
+    void (*kd_sync)(void * user);
 } blit_io;
 
 /* Модель скорости ESP: условное время в наносекундах. Ядро копит его в ctx->cost_ns; blit_run останавливается,
@@ -97,10 +103,11 @@ typedef struct blit_io {
 typedef struct blit_cost {
     uint32_t cmd;        /* разбор команды */
     uint32_t ring_byte;  /* байт кольца по SPI */
-    uint32_t kd_byte;    /* байт квазидиска по SPI (промах кэша, LOADK, ZLOAD) */
+    uint32_t kd_byte;    /* байт квазидиска по SPI (промах кэша, LOADK, ZLOAD) сверх цены вызова */
     uint32_t px;         /* точка рисования */
     uint32_t zx0_byte;   /* байт распаковки ZX0 */
     uint32_t row_out;    /* строка страницы в PSRAM платы (160 байт по QSPI + сборка) */
+    uint32_t kd_call;    /* один вызов kd_read картинки или карты (блок SPI 512 байт ~ 0,7 мс); кольцо -- на 512 байт */
 } blit_cost;
 
 typedef struct blit_cfg {
@@ -132,6 +139,7 @@ typedef struct blit_stat {
     uint32_t cache_hit, cache_miss, cache_evict;
     uint64_t px;                 /* нарисованных точек */
     uint64_t kd_bytes, ring_bytes;
+    uint32_t kd_calls;           /* вызовов kd_read картинок и карт (блоков SPI) */
     uint32_t frame_ns_last;      /* условное время ESP от SHOW до SHOW */
     uint32_t frame_ns_max;
     uint32_t rows_out_last;      /* строк страницы, переписанных последним SHOW */
@@ -145,7 +153,8 @@ typedef struct blit_ctx {
     uint8_t active;              /* INIT был, STOP не был */
     uint8_t halted;              /* неизвестная команда или плохой указатель: ждём STOP/INIT */
     uint8_t page, pend_page;     /* страница кольца; страница из ящика (80h|p) до INIT */
-    uint16_t base;               /* адрес кольца n * 1000h */
+    uint8_t pend_lo;             /* A11..A4 заголовка из ящика (A0h|, B0h|) до INIT; 0 -- заголовок на n * 1000h */
+    uint16_t base;               /* адрес заголовка кольца: n * 1000h + (A11..A4) * 10h */
     uint16_t rp, rp_hdr;         /* указатель чтения; что записано в заголовок */
     uint16_t ring_len;           /* данных кольца: 4080 (квазидиск) или 128 * n (зеркало) */
     uint8_t vr0, vn;             /* кольцо в зеркале: первая строка, строк (0 -- в квазидиске) */
@@ -182,10 +191,13 @@ typedef struct blit_ctx {
     uint32_t cache_slots;
     uint32_t lru_clock;
 
-    /* окно чтения квазидиска (256 байт) */
-    uint8_t win[256];
-    int win_page;
-    uint16_t win_addr;
+    /* окна чтения квазидиска: BLIT_NWIN x BLIT_WIN байт (память колбэка), сбрасываются на каждой команде */
+    uint8_t * win;
+    int8_t win_page[BLIT_NWIN];
+    uint16_t win_addr[BLIT_NWIN];
+    uint32_t win_lru[BLIT_NWIN];
+    uint32_t win_clock;
+    uint32_t ring_acc;           /* байт кольца с прошлого «блока» (цена kd_call на 512 байт) */
     uint16_t rd_blocks;          /* блоки, задетые текущим чтением */
 
     uint32_t mem_used, mem_peak;

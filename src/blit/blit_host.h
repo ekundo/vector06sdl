@@ -50,6 +50,8 @@ struct BlitHost {
         BlitHost * h = (BlitHost *)u;
         for (uint32_t i = 0; i < n; ++i) b[i] = h->kd_rd(p, (uint16_t)(a + i));
     }
+    // карта изменённых блоков ПЛИС -> ядро: ядро зовёт после чтения указателя записи, до команд (как ESP)
+    static void s_(void * u) { ((BlitHost *)u)->flush_dirty(); }
     static void w_(void * u, int p, uint16_t a, uint16_t n, const uint8_t * b)
     {
         BlitHost * h = (BlitHost *)u;
@@ -59,15 +61,15 @@ struct BlitHost {
     void init()
     {
         if (ready_) blit_done(&ctx);
-        blit_io io = { this, a_, f_, r_, w_ };
+        blit_io io = { this, a_, f_, r_, w_, s_ };
         blit_cfg cfg;
         memset(&cfg, 0, sizeof cfg);
-        const char * e = getenv("BLIT_COST");   // «cmd,ring_byte,kd_byte,px,zx0_byte,row_out», нс
+        const char * e = getenv("BLIT_COST");   // «cmd,ring_byte,kd_byte,px,zx0_byte,row_out,kd_call», нс
         if (e) {
-            unsigned v[6] = { 0 };
-            if (sscanf(e, "%u,%u,%u,%u,%u,%u", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6) {
+            unsigned v[7] = { 0 };
+            if (sscanf(e, "%u,%u,%u,%u,%u,%u,%u", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6]) == 7) {
                 cfg.cost.cmd = v[0]; cfg.cost.ring_byte = v[1]; cfg.cost.kd_byte = v[2]; cfg.cost.px = v[3];
-                cfg.cost.zx0_byte = v[4]; cfg.cost.row_out = v[5];
+                cfg.cost.zx0_byte = v[4]; cfg.cost.row_out = v[5]; cfg.cost.kd_call = v[6];
             }
         }
         ready_ = blit_init(&ctx, &io, &cfg) == 0;
@@ -89,7 +91,6 @@ struct BlitHost {
     // одна команда ядра от момента at; 0 -- кольцо пусто
     bool one(uint64_t at)
     {
-        flush_dirty();
         uint64_t c0 = ctx.cost_ns;
         if (!blit_run(&ctx, 1, 0)) return false;
         if (esp_t < at) esp_t = at;
