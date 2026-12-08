@@ -49,6 +49,7 @@ void bh_loader_started(void)
 {
     win_on = win_armed = 1;
     win_blinks = 0;
+    fprintf(stderr, "combolite: substitute loader window open\n");
 }
 
 void bh_window_closed(void)
@@ -67,6 +68,7 @@ void bh_pc3(int level)
     if (++win_blinks >= BLINKS) {
         win_armed = 0;                  /* окно погаснет с началом сброса */
         board_get(&s);
+        fprintf(stderr, "combolite: loader done (RUS/LAT blink), %s\n", s.autostart ? "autostart: reset" : "waiting for BLK+SBR");
         if (s.autostart && pend < 0) pend = BH_RST_RAM;
     }
 }
