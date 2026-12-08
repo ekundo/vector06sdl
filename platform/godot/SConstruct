@@ -186,6 +186,9 @@ for f in ['boot/boot.c',
 
 
 
+# music.c платы включён в combolite/vchan_sim.c, отдельно не собирается
+sources = [s for s in sources if os.path.basename(s.path) != 'music.c']
+
 for f in sources:
     print("Sources=", f.path)
 

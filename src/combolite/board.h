@@ -57,7 +57,34 @@ typedef struct {
     uint8_t autostart;  /* 1 -- автозапуск загруженного: на мигании РУС/ЛАТ в конце
                            загрузки (BOOT26 или ПЗУ) плата сама жмёт СБР
                            (hdl/fakerom.v); от boot не зависит */
+    uint8_t vol[8];     /* громкость источника, слой пользователя (hdl/mixer.v):
+                           0 AY A, 1 AY B, 2 AY C, 3 ВИ53, 4 PC0, 5 PCM L, 6 PCM R,
+                           7 запас; 15 -- полная, ступень 3 дБ, 0 -- тишина */
+    uint8_t cpy_off;    /* 1 -- копировщик 3Eh выключен (doc/COPY.md, hdd_esp.c):
+                           разряд 3 порта 3Eh «Вектору» -- ноль, и программа
+                           льёт ячейки проигрывателя сама */
+    uint8_t mouse_left; /* 1 -- мышь для левши: левая и правая кнопки
+                           переставлены, ESP меняет их сама (mouse_esp.c) */
+    /* Загрузка подставным загрузчиком (doc/SETUP.md, способ A): загрузчик
+     * отдаёт плате код клавиш, плата отвечает номером устройства. */
+    uint8_t boot_order[6]; /* порядок устройств BD_*, 0xFF -- конец списка; без
+                              повторов. Устройства вне списка не пробуются */
+    uint8_t keymap[31];    /* разовая замена порядка: по маске F1..F5 (F1 -- разряд
+                              0, F5 -- разряд 4, маска 1..31, ячейка маска-1)
+                              устройство BD_* или 0xFF -- клавиша ничего не
+                              меняет. АР2 здесь не назначается: она всегда ведёт
+                              в настройку */
 } board_settings_t;
+
+/* Устройства загрузки: те, что умеет подставной загрузчик (hdl/vendor/boots3). */
+#define BD_KVAZ     0       /* квазидиск 10h */
+#define BD_HDD      1       /* винт */
+#define BD_FDD      2       /* дисковод */
+#define BD_NET      3       /* сетевой адаптер */
+#define BD_ROMMOD   4       /* модуль внешнего ППЗУ */
+#define BD_TAPE     5       /* магнитофон */
+#define BD_COUNT    6
+#define BD_NONE     0xFF
 
 /* Чем грузится машина. Настройка живёт в прошивке: при включении ESP сама
  * решает, отпустить ли ВВОД (загрузка из ПЗУ) или нажать СБР с подставным
@@ -71,7 +98,45 @@ typedef struct {
  * 800x600@50 не стандарт, мониторы его не берут (HP L1908w на первой rev4 --
  * «Out of Range»). Сохранённая запись любой версии несёт vga60 сама, выбор
  * хозяина при обновлении не трогается. */
-#define BOARD_SETTINGS_DEFAULT { 0, 1, 0, 1, 0, BOOT_ROM, 0, 1 }
+#define BOARD_SETTINGS_DEFAULT { 0, 1, 0, 1, 0, BOOT_ROM, 0, 1, { 15, 15, 15, 15, 15, 15, 15, 15 }, 0, 0, \
+      { BD_KVAZ, BD_HDD, BD_FDD, BD_NET, BD_ROMMOD, BD_TAPE }, BOARD_KEYMAP_DEFAULT }
+
+/* Как у загрузчика ImproverX и нашего boots: F1 магнитофон, F2 винт, F1+F2 дисковод,
+ * F1+F3 сеть, F5 МППЗУ; остальные сочетания ничего не меняют. */
+#define BOARD_KEYMAP_DEFAULT { \
+    BD_TAPE, BD_HDD, BD_FDD, BD_NONE, BD_NET, \
+    BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, \
+    BD_ROMMOD, \
+    BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, \
+    BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE }
+
+
+/* ЗАПРОС ЗАГРУЗЧИКА (doc/SETUP.md, способ A). Подставной загрузчик отдаёт плате
+ * код клавиш (байт DEF7h: разряд 0 -- ноль у нажатой клавиши; АР2 -- разряд 2,
+ * F1..F5 -- разряды 3..7) и номер попытки k, плата отвечает номером устройства
+ * BD_* или BD_NONE (список кончился, загрузчик идёт на магнитофон).
+ *
+ * Порядок попыток: АР2 -- настройка платы (одно устройство, квазидиск: плата
+ * ставит туда образ настройки, см. setup_enter в hdd_esp.c); иначе устройство
+ * из keymap по маске F1..F5, если оно назначено, а за ним boot_order без него;
+ * иначе просто boot_order. */
+static inline int board_boot_dev(const board_settings_t *s, int keys, int k)
+{
+    int mask = (~keys >> 3) & 0x1F, first = BD_NONE, i, n = 0;
+
+    if (!(keys & 0x04)) return k == 0 ? BD_KVAZ : BD_NONE;     /* АР2: настройка */
+    if (mask && s->keymap[mask - 1] != BD_NONE) first = s->keymap[mask - 1];
+    if (first != BD_NONE) {
+        if (k == 0) return first;
+        n = 1;
+    }
+    for (i = 0; i < 6; i++) {
+        if (s->boot_order[i] == BD_NONE) break;
+        if (s->boot_order[i] == first) continue;
+        if (n++ == k) return s->boot_order[i];
+    }
+    return BD_NONE;
+}
 
 int  board_settings_valid(const board_settings_t *s);
 
@@ -82,6 +147,11 @@ int     board_present(void);        /* последний board_probe удалс
 uint8_t board_features(void);       /* BF_*, ноль без board_present */
 uint8_t board_features2(void);      /* BF2_* */
 int     board_rev5(void);           /* битстрим rev5: джойстики, ВГ93 у ESP, винт в ПЛИС */
+/* Копировщик 3Eh (hdd_esp.c): hw -- заведён (ПЛИС с проигрывателем, у rev5
+ * почта есть всегда), on -- работает сейчас. Слабая ссылка: без hdd_esp.c
+ * (мак, rev2) -- нули и -1. */
+int     board_cpy_state(int *hw, int *on);
+int     board_mouse_left(void);     /* настройка mouse_left; зовёт задача USB */
 
 /* Загрузить сохранённое, опознать ПЛИС и залить настройки. Звать один раз,
  * после link_open. */
@@ -265,5 +335,14 @@ void board_tick(void);
 /* Попросить залить настройки на ближайшем шаге: после сеанса XVC. Можно
  * звать из другой задачи. */
 void board_reapply_later(void);
+
+/* Смеситель hdl/mixer.v: громкость по источникам, слой пользователя;
+ * команда -- C_MIX 0x50. У ПЛИС rev5 он есть всегда: board_has_mix -- плата
+ * опознана. */
+int     board_has_mix(void);
+/* Громкость одного источника: сразу в ПЛИС и в запись. */
+int     board_set_vol(int src, int vol);
+/* После сброса машины: уровни пользователя заново (hdd_esp.c). */
+void    board_mix_reapply(void);
 
 #endif

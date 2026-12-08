@@ -18,6 +18,27 @@ static int      wl_i;
 static uint8_t  wl_op = 0xFF;
 static long long wl_op_t;
 static char     wd_txt[400];
+/* События проигрывателя для поиска щелчков (15.11.2026): время (мкс ESP) и
+ * код -- длинная команда (кроме загрузки ячеек), короткая почта кроме пинка,
+ * сброс машины, сторож. Отдаёт pcm_events, печатает pcm4.c. */
+#define EV_N 32
+static struct { long long t; uint16_t op; uint8_t a, b; } ev[EV_N];
+static unsigned ev_w, ev_r;
+static void ev_add(uint16_t op, uint8_t a, uint8_t b)
+{
+    ev[ev_w % EV_N].t = NOW_US(); ev[ev_w % EV_N].op = op; ev[ev_w % EV_N].a = a; ev[ev_w % EV_N].b = b;
+    ev_w++;
+}
+int pcm_event_pending(void) { return ev_r != ev_w; }
+void pcm_event_add(unsigned op, unsigned a, unsigned b) { ev_add((uint16_t)op, (uint8_t)a, (uint8_t)b); }
+int pcm_event(long long *t, unsigned *op, unsigned *a, unsigned *b)
+{
+    if (ev_r == ev_w) return 0;
+    if (ev_w - ev_r > EV_N) ev_r = ev_w - EV_N;
+    *t = ev[ev_r % EV_N].t; *op = ev[ev_r % EV_N].op; *a = ev[ev_r % EV_N].a; *b = ev[ev_r % EV_N].b;
+    ev_r++;
+    return 1;
+}
 static int      wd_new;
 static long long wd_prev_us, wd_acc_us;    /* сторож: время, пока звучит */
 
@@ -42,7 +63,11 @@ static long long wd_prev_us, wd_acc_us;    /* сторож: время, пока
 #ifndef PCM_MIR
 #define PCM_MIR (PCM_GAME_AHEAD + 8)
 #endif
-#define MIR   PCM_MIR                   /* блоков музыки без эффекта: больше PCM_GAME_AHEAD */
+#define MIR   PCM_MIR                   /* блоков музыки без эффекта: не меньше PCM_GAME_AHEAD */
+/* Хватает и MIR = PCM_GAME_AHEAD (rev4, 14.11.2026: 20 вместо 24 -- 2 КБ
+ * кучи): эффект подмешивается с rp + PCM_FX_LEAD, а новый блок wabs затирает
+ * в копии блок wabs - MIR >= rp, который уже играет и не переписывается.
+ * Блок, которого в копии нет, rewrite пропускает (mir_abs). */
 #define FX_EDGE 32                      /* кадров плавного края эффекта, 0,7 мс */
 
 enum { S_IDLE, S_START, S_PLAY, S_DRAIN };
@@ -53,6 +78,7 @@ static int       wblk;                  /* следующий блок коль�
 static long      wabs;                  /* он же от запуска: wabs % PCM_NBLK == wblk */
 static uint16_t  rp;                    /* блок, который играет ПЛИС */
 static int       vol = 16, fx_vol = 16;
+static int       trk;                   /* дорожка почты: N или 80h + N, 0 -- не дорожка */
 
 static pcm_src_t src;
 static int       src_on;                /* источник открыт и не кончился */
@@ -74,7 +100,17 @@ static int       starved;               /* ПЛИС стоит на границ
 /* Ячейки, которые игра загрузила сама (длинные команды, pcm_play.h). */
 /* d -- в куче, f -- ячейка-файл, xm -- в статике платы (xoff, xcap; x0 -- её
  * первый байт: на стыке повтора эффекта нужен вместе с последним) */
-static struct { uint8_t *d; long len, cap, size; FILE *f; int xm; long xoff, xcap; uint8_t x0; long old; } slot[PCM_SLOTS];
+static struct { uint8_t *d; long len, cap, size; FILE *f; int xm; long xoff, xcap; uint8_t x0; long old;
+                uint8_t ci; } slot[PCM_SLOTS];
+/* Хвост CRC ячейки-файла (ниже, crc_open): состояние -- в пуле на несколько
+ * ячеек-файлов, а не в каждой из 64 ячеек (14.11.2026: +1,3 КБ к статике при
+ * куче, проседавшей до 612 байт). slot[k].ci -- номер в пуле, 0 -- пустая
+ * запись-заглушка: crc = 0, в неё не пишут. */
+typedef struct { uint32_t *crc; uint8_t ok, dirty, redo, nbad; uint16_t bad[4]; } crcst_t;
+#define PCM_CRC_N 4
+static crcst_t crcs[1 + PCM_CRC_N];
+#define CS(k) (&crcs[slot[k].ci])
+static int mem_rd(uint16_t a, uint8_t *dst, int n);   /* память «Вектора» через окно команды */
 static int slot_has(int k) { return slot[k].d || slot[k].xm; }
 static void stage_drop(int k);
 static int       playing_slot;          /* чья память под источником, 0 -- ничья */
@@ -91,6 +127,9 @@ static int       hurry;                 /* шагов с частым опрос
  * запуска (fx_at), так что переписать блок можно сколько угодно раз. Новый
  * эффект обрывает прежний: тот гаснет за FX_EDGE кадров (old). */
 static int       gm;                    /* режим игры */
+/* Запас кольца в режиме игры: PCM_GAME_AHEAD, пока не сказано иначе
+ * (pcm_game_ahead, загрузка). */
+static int       g_ahead = PCM_GAME_AHEAD;
 static struct { uint8_t k, reps; uint16_t rate; } fx_tab[PCM_FX_MAX];
 static int       fx_n;
 typedef struct {
@@ -133,7 +172,7 @@ void pcm_init(const pcm_ops_t *o)
     ops = *o;
     st = S_IDLE; run = 0; err = 0; ready = 1; wblk = 0; wabs = 0; rp = 0;
     src_on = 0; done = 1; last_l = last_r = REST;
-    ext_n = 0; playing_slot = 0;
+    ext_n = 0; playing_slot = 0; trk = 0;
     gm = 0; fx_n = 0; fx.k = fx_old.k = 0; fx_vol = 16;
     wd_t = WD_DEFAULT; wd_dead = 0; wd_kick = 0; wd_last = 0; wd_fired = 0; wd_prev_us = 0; wd_acc_us = 0;
     under = 0; starved = 0;
@@ -216,6 +255,11 @@ void pcm_debug(int *rp_, int *wblk_, int *st_, int *gm_, int *src_)
 }
 
 void pcm_volume(int v) { vol = v < 0 ? 0 : v > 16 ? 16 : v; }
+int  pcm_volume_now(void) { return vol; }
+int  pcm_track_now(void) { return (pcm_state() & PCM_ST_PLAY) ? trk : 0; }
+/* Номер команды, менявшей музыку (pcm_cmd_serial, pcm_play.h). */
+static unsigned long cmd_serial;
+unsigned long pcm_cmd_serial(void) { return cmd_serial; }
 
 static void src_close(void)
 {
@@ -506,7 +550,7 @@ static int fx_live(const voice_t *v, long long f0)
 static void fill(int max)
 {
     static uint8_t blk[PCM_BLK];
-    int n = 0, ahead = gm ? PCM_GAME_AHEAD : PCM_AHEAD;
+    int n = 0, ahead = gm ? g_ahead : PCM_AHEAD;
     while (n < max && ((wblk - rp) & (PCM_NBLK - 1)) < ahead) {
         int m = (int)(wabs % MIR);
 #ifdef PCM_GAME_STARVE
@@ -552,6 +596,7 @@ static void stop_music(void)
 {
     /* Стоп: дальше того блока, что играет, -- плавный выход от середины
      * и тишина. Что уже лежит впереди, не играется. */
+    trk = 0;
     if (st == S_IDLE) { err = 0; return; }
     src_close();
     if (st == S_START) { st = S_IDLE; run = 0; done = 1; return; }
@@ -580,6 +625,7 @@ void pcm_command(int cmd)
         if (z_end >= 0) z_gap += t - z_end;
         z_t80 = t; ext_n = 2; hurry = 200; d_ext++; return;
     }
+    if (cmd != 0xFF && cmd != 0x80) { ev_add(0x100, (uint8_t)cmd, (uint8_t)gm); cmd_serial++; }
     if (cmd == 0xFF) d_kick++;
     else if (cmd == 0x00) d_stop++;
     else if (cmd < 0x80) d_fx++;
@@ -595,7 +641,9 @@ void pcm_command(int cmd)
     if (cmd == 0x00) { stop_music(); return; }
     src_close();
     memset(&src, 0, sizeof src);
+    trk = 0;
     start(ops.open(ops.ctx, cmd & 0x7F, &src), (cmd & 0x80) != 0);
+    if (src_on) trk = cmd;
 }
 
 /* Пустить открытый источник (rc -- как открылся). */
@@ -679,6 +727,7 @@ static void slot_free(int k)
     stage_drop(k);
     if (slot[k].f) fclose(slot[k].f);
     xc_drop(k);
+    if (slot[k].ci) { free(CS(k)->crc); memset(CS(k), 0, sizeof *CS(k)); slot[k].ci = 0; }
     slot[k].d = 0; slot[k].f = 0; slot[k].len = slot[k].cap = slot[k].size = 0;
     slot[k].xm = 0; slot[k].xoff = slot[k].xcap = 0; slot[k].old = 0;
 }
@@ -712,7 +761,7 @@ static int xmem_append(int k, uint16_t a, uint16_t n)
         int o = (int)(at - base), m = PCM_BLK - o;
         if (m > n) m = n;
         if (o && ops.xmem_read(ops.ctx, slot[k].xoff + base, blk, PCM_BLK) < 0) return -1;
-        if (ops.mem_read(ops.ctx, a, blk + o, m) < 0) return -1;
+        if (mem_rd(a, blk + o, m) < 0) return -1;
         if (ops.xmem_write(ops.ctx, slot[k].xoff + base, blk, PCM_BLK) < 0) return -1;
         if (!at) slot[k].x0 = blk[0];
         slot[k].len += m; a = (uint16_t)(a + m); n = (uint16_t)(n - m);
@@ -721,6 +770,7 @@ static int xmem_append(int k, uint16_t a, uint16_t n)
 }
 
 /* Начать ячейку; size > 0 -- память сразу на всю длину (или файл). */
+static void crc_open(int k);
 static int slot_begin(int k, long size)
 {
     slot_free(k);
@@ -728,6 +778,7 @@ static int slot_begin(int k, long size)
     if (ops.slot_file && size >= PCM_FILE_MIN) {
         if (!(slot[k].f = ops.slot_file(ops.ctx, k, size, &slot[k].old))) return -1;
         slot[k].size = size;
+        crc_open(k);
         return 0;
     }
     if (ops.xmem_size && size < PCM_FILE_MIN) {
@@ -754,16 +805,125 @@ static int slot_begin(int k, long size)
  * ячейка дописана до длины 0Ah, перед её пуском, перед дописыванием другой
  * ячейки и после паузы (stage_tick). fst -- из кучи, пока есть что писать. */
 #define FSTAGE 4096
+#ifndef MAIL_BURST_TRIES
+#define MAIL_BURST_TRIES 200                    /* пустых обменов подряд ждём байт адреса (~20 мкс каждый) */
+#endif
 static uint8_t *fst;
 static int      fst_k, fst_n, fst_idle;
 
 static unsigned long st_same, st_wrote;  /* байт: совпало со старым файлом, записано */
 
-/* Кусок уже лежит в старом файле (slot_file, *old)? Сверка по 512 байт. */
+/* ХВОСТ CRC (14.11.2026). Сверка с файлом через мост карты стоила ~28 мс на
+ * КБ, а тема CD Gobliiins при каждом входе в уровень приходит та же самая
+ * (замер на плате №1: загрузка 4-5 КБ/с). Поэтому за последним байтом
+ * ячейки в её файле лежит таблица CRC32 кусков по FSTAGE:
+ *     "PCR1", crc куска 0..n-1 (младшим вперёд), crc самой таблицы
+ * Источник читает файл только до длины ячейки -- хвост ему не виден. Целый
+ * кусок по границе сверяется по CRC без чтения карты. Файла без хвоста
+ * (старого или новой ячейки) сверка та же, что прежде, а таблица строится
+ * по дороге и ложится в хвост, когда ячейка дописана до конца. Кусок,
+ * записанный не целиком (досрочный сброс fst перед пуском или после паузы),
+ * отмечается (до четырёх; больше -- хвост не пишется) и в конце
+ * пересчитывается чтением файла -- только он (4 КБ):
+ * пересчёт всей ячейки через мост -- секунды, а ячейку дописывают, пока она
+ * играет. */
+static uint32_t crc32_upd(uint32_t c, const uint8_t *p, long n)
+{
+    static const uint32_t t[16] = {
+        0x00000000, 0x1DB71064, 0x3B6E20C8, 0x26D930AC, 0x76DC4190, 0x6B6B51F4, 0x4DB26158, 0x5005713C,
+        0xEDB88320, 0xF00F9344, 0xD6D6A3E8, 0xCB61B38C, 0x9B64C2B0, 0x86D3D2D4, 0xA00AE278, 0xBDBDF21C };
+    c = ~c;
+    while (n--) { c ^= *p++; c = (c >> 4) ^ t[c & 15]; c = (c >> 4) ^ t[c & 15]; }
+    return ~c;
+}
+static void put32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
+static uint32_t get32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+
+/* Хвост читается и пишется кусками через cmp (сверка stage_same): без кучи --
+ * у ESP rev4 без PSRAM каждый КБ на счету (14.11.2026: куча проседала до
+ * 612 байт). */
+static uint8_t cmp[PCM_BLK];
+static void crc_open(int k)
+{
+    long n = (slot[k].size + FSTAGE - 1) / FSTAGE, i = 0;
+    uint32_t c = 0;
+    int e;
+    for (e = 1; e <= PCM_CRC_N && crcs[e].crc; e++) ;
+    if (e > PCM_CRC_N || !(crcs[e].crc = calloc((size_t)n, 4))) return;
+    slot[k].ci = (uint8_t)e;
+    if (slot[k].old < slot[k].size + 8 + 4 * n || fseek(slot[k].f, slot[k].size, SEEK_SET) != 0
+        || fread(cmp, 1, 4, slot[k].f) != 4 || memcmp(cmp, "PCR1", 4)) return;
+    while (i < n) {
+        long m = n - i > PCM_BLK / 4 ? PCM_BLK / 4 : n - i, j;
+        if (fread(cmp, 4, (size_t)m, slot[k].f) != (size_t)m) return;
+        c = crc32_upd(c, cmp, 4 * m);
+        for (j = 0; j < m; j++) CS(k)->crc[i + j] = get32(cmp + 4 * j);
+        i += m;
+    }
+    if (fread(cmp, 1, 4, slot[k].f) == 4 && get32(cmp) == c) CS(k)->ok = 1;
+}
+
+/* Ячейка дописана: таблицу -- в хвост, если её не было или она менялась. */
+static void crc_close(int k)
+{
+    long n = ((slot[k].size + FSTAGE - 1) / FSTAGE), i = 0;
+    int q;
+    uint32_t c = 0;
+    if (!CS(k)->crc || (CS(k)->ok && !CS(k)->dirty && !CS(k)->redo)) return;
+    if (CS(k)->nbad > 4) return;               /* неполных кусков больше списка -- хвоста не будет */
+    for (q = 0; q < CS(k)->nbad; q++) {        /* куски, что писались не целиком, -- по файлу */
+        long at = (long)CS(k)->bad[q] * FSTAGE, m = slot[k].size - at < FSTAGE ? slot[k].size - at : FSTAGE;
+        uint32_t cc = 0;
+        if (fseek(slot[k].f, at, SEEK_SET) != 0) return;
+        while (m > 0) {
+            long r = m > PCM_BLK ? PCM_BLK : m;
+            if (fread(cmp, 1, (size_t)r, slot[k].f) != (size_t)r) return;
+            cc = crc32_upd(cc, cmp, r);
+            m -= r;
+        }
+        CS(k)->crc[CS(k)->bad[q]] = cc;
+    }
+    CS(k)->nbad = 0;
+    if (fseek(slot[k].f, slot[k].size, SEEK_SET) != 0 || fwrite("PCR1", 1, 4, slot[k].f) != 4) return;
+    while (i < n) {
+        long m = n - i > PCM_BLK / 4 ? PCM_BLK / 4 : n - i, j;
+        for (j = 0; j < m; j++) put32(cmp + 4 * j, CS(k)->crc[i + j]);
+        c = crc32_upd(c, cmp, 4 * m);
+        if (fwrite(cmp, 4, (size_t)m, slot[k].f) != (size_t)m) return;
+        i += m;
+    }
+    put32(cmp, c);
+    if (fwrite(cmp, 1, 4, slot[k].f) == 4 && fflush(slot[k].f) == 0) {
+        CS(k)->ok = 1; CS(k)->dirty = CS(k)->redo = 0;
+        if (slot[k].old < slot[k].size + 8 + 4 * n) slot[k].old = slot[k].size + 8 + 4 * n;
+    }
+}
+
+/* Кусок i записан не целиком: пересчитать в crc_close. */
+static void crc_mark(int k, long i)
+{
+    if (!CS(k)->crc) return;
+    CS(k)->redo = 1;
+    if (CS(k)->nbad && CS(k)->bad[CS(k)->nbad - 1] == i) return;
+    if (CS(k)->nbad < 4) CS(k)->bad[CS(k)->nbad] = (uint16_t)i;
+    if (CS(k)->nbad < 255) CS(k)->nbad++;
+}
+
+/* Кусок fst (n байт с len) -- целый кусок таблицы: по границе FSTAGE и
+ * длиной FSTAGE или до конца ячейки. */
+static int crc_whole(int k, int n)
+{
+    return CS(k)->crc && slot[k].len % FSTAGE == 0
+        && (n == FSTAGE || slot[k].len + n == slot[k].size);
+}
+
+/* Кусок уже лежит в старом файле (slot_file, *old)? По хвосту CRC, а без
+ * него -- сверка по 512 байт. */
 static int stage_same(int k, int n)
 {
-    static uint8_t cmp[PCM_BLK];
     int at = 0;
+    if (CS(k)->ok && crc_whole(k, n))
+        return crc32_upd(0, fst, n) == CS(k)->crc[slot[k].len / FSTAGE];
     if (slot[k].len + n > slot[k].old || fseek(slot[k].f, slot[k].len, SEEK_SET) != 0) return 0;
     while (at < n) {
         int m = n - at > PCM_BLK ? PCM_BLK : n - at;
@@ -795,14 +955,29 @@ static int stage_flush_do(void)
     fst_n = 0;
     if (!n) return 0;
     if (!slot[k].f) return -1;
-    if (stage_same(k, n)) st_same += (unsigned long)n;
+    if (stage_same(k, n)) {
+        st_same += (unsigned long)n;
+        if (!CS(k)->ok) {                  /* таблицы нет -- строим по дороге */
+            if (crc_whole(k, n)) CS(k)->crc[slot[k].len / FSTAGE] = crc32_upd(0, fst, n);
+            else crc_mark(k, slot[k].len / FSTAGE);
+        }
+    }
     else {
+        /* Хвост на карте перед первой записью -- испортить: оборвись запись
+         * до crc_close, старая таблица врала бы о новых кусках. Таблица в
+         * памяти верна по-прежнему. */
+        if (CS(k)->ok && !CS(k)->dirty && !CS(k)->redo
+            && (fseek(slot[k].f, slot[k].size, SEEK_SET) != 0 || fwrite("PCR0", 1, 4, slot[k].f) != 4))
+            return -1;
         if (fseek(slot[k].f, slot[k].len, SEEK_SET) != 0
             || fwrite(fst, 1, (size_t)n, slot[k].f) != (size_t)n || fflush(slot[k].f) != 0)
             return -1;
         st_wrote += (unsigned long)n;
+        if (crc_whole(k, n)) { CS(k)->crc[slot[k].len / FSTAGE] = crc32_upd(0, fst, n); CS(k)->dirty = 1; }
+        else crc_mark(k, slot[k].len / FSTAGE);
     }
     slot[k].len += n;
+    if (slot[k].size && slot[k].len == slot[k].size) crc_close(k);
     return 0;
 }
 
@@ -830,7 +1005,7 @@ static int file_append(int k, uint16_t a, uint16_t n)
         int target = FSTAGE - (int)(slot[k].len % FSTAGE);   /* до границы */
         int m = target - fst_n;
         if (m > n) m = n;
-        if (ops.mem_read(ops.ctx, a, fst + fst_n, m) < 0) return -1;
+        if (mem_rd(a, fst + fst_n, m) < 0) return -1;
         fst_n += m; a = (uint16_t)(a + m); n = (uint16_t)(n - m);
         if (fst_n == target && stage_flush() < 0) return -1;
     }
@@ -879,7 +1054,7 @@ static int slot_append(int k, uint16_t a, uint16_t n)
         if (!d) return -1;
         slot[k].d = d; slot[k].cap = cap;
     }
-    if (n && ops.mem_read(ops.ctx, a, slot[k].d + slot[k].len, n) < 0) return -1;
+    if (n && mem_rd(a, slot[k].d + slot[k].len, n) < 0) return -1;
     slot[k].len = need;
     return 0;
 }
@@ -892,7 +1067,7 @@ static int fx_table(int n, uint16_t a)
     uint8_t t[PCM_FX_MAX * 4];
     int i;
     if (n > PCM_FX_MAX || (long)a + 4 * n > 0x10000L) return -1;
-    if (n && ops.mem_read(ops.ctx, a, t, 4 * n) < 0) return -1;
+    if (n && mem_rd(a, t, 4 * n) < 0) return -1;
     for (i = 0; i < n; i++) {
         unsigned rate = (unsigned)le16(t + 4 * i + 2);
         if (t[4 * i] >= PCM_SLOTS || !t[4 * i + 1] || rate < 1000 || rate > 48000) return -1;
@@ -906,21 +1081,53 @@ static int fx_table(int n, uint16_t a)
 }
 
 /* Блок параметров -- в ОЗУ «Вектора» по ext_a (зеркало в статике). */
+/* ОКНО ПАМЯТИ ДЛИННОЙ КОМАНДЫ (14.11.2026). Память «Вектора» ESP читает
+ * блоками по 512 байт (pcm4.c), и блок параметров в 6 байт стоил целого
+ * блока, а данные 02h лежат сразу за ним (загрузчик Gobliiins: запись --
+ * [длина][блок][до 1018 байт]) и читались ещё двумя. Теперь блок параметров
+ * читается окном в 512 байт, и всё, что попадает в окно, берётся из него: на
+ * 1 КБ темы два чтения вместо трёх. Окно живёт только пока исполняется
+ * команда: «Вектор» в это время ждёт и памяти не трогает. */
+static uint8_t  xw[512];
+static uint16_t xw_a;
+static int      xw_n, xw_ok;
+/* Копировщик: данные дописывания -- из буфера ESP, адрес -- смещение в нём. */
+static const uint8_t *buf_src;
+static int mem_rd(uint16_t a, uint8_t *dst, int n)
+{
+    if (buf_src) { if (n > 0) memcpy(dst, buf_src + a, (size_t)n); return 0; }
+    if (xw_ok && n > 0 && a >= xw_a && (long)a < (long)xw_a + xw_n) {
+        int m = (int)((long)xw_a + xw_n - a);
+        if (m > n) m = n;
+        memcpy(dst, xw + (a - xw_a), (size_t)m);
+        a = (uint16_t)(a + m); dst += m; n -= m;
+    }
+    return n > 0 ? ops.mem_read(ops.ctx, a, dst, n) : 0;
+}
+
 static void ext_command_do(void);
 static void ext_command(void)
 {
     long long t = NOW_US();
     if (z_t80 >= 0) z_mail += t - z_t80;
     ext_command_do();
+    xw_ok = 0;                                  /* окно -- только на эту команду */
     z_end = NOW_US(); z_exe += z_end - t; z_n++;
 }
 static void ext_command_do(void)
 {
     uint8_t b[6];
     int ok = 0, k;
-    if (ops.mem_read(ops.ctx, ext_a, b, sizeof b) == 0) {
+    /* блок параметров -- окном в целый блок: данные за ним (02h) уже в окне */
+    xw_n = 0x10000L - ext_a < (long)sizeof xw ? (int)(0x10000L - ext_a) : (int)sizeof xw;
+    xw_a = ext_a;
+    xw_ok = ops.mem_read(ops.ctx, ext_a, xw, xw_n) == 0;
+    if (xw_ok) memcpy(b, xw, sizeof b);
+    if (xw_ok) {
         wl_op = b[0]; wl_op_t = NOW_US();
+        if (b[0] != PCM_OP_BEGIN && b[0] != PCM_OP_BEGIN_SIZE && b[0] != PCM_OP_APPEND) ev_add(b[0], b[1], b[2]);
         k = b[1];
+        if (b[0] != PCM_OP_VOLUME && b[0] != PCM_OP_FX_VOLUME && b[0] != PCM_OP_WATCHDOG) cmd_serial++;
         switch (b[0]) {
         case PCM_OP_BEGIN:
             ok = k >= 1 && k < PCM_SLOTS && slot_begin(k, 0) == 0;
@@ -936,6 +1143,7 @@ static void ext_command_do(void)
             if (k >= 1 && k < PCM_SLOTS && slot[k].len > 0 && !slot[k].xm) {  /* в статике -- только эффект */
                 src_close();
                 memset(&src, 0, sizeof src);
+                trk = 0;
                 start(!slot[k].f ? ops.open_mem(ops.ctx, &slot[k].d, &slot[k].len, slot[k].size, &src)
                       : ops.open_file ? ops.open_file(ops.ctx, slot[k].f, &slot[k].len, slot[k].size, &src)
                       : -1, b[2] & 1);
@@ -975,8 +1183,36 @@ static void ext_command_do(void)
     if (gm) wd_kick = 1;    /* игра ждала ответа -- жива (rev4: ответ бывает и через секунды) */
 }
 
+void pcm_game_ahead(int n) { g_ahead = n < PCM_GAME_AHEAD ? PCM_GAME_AHEAD : n > PCM_NBLK / 2 ? PCM_NBLK / 2 : n; }
+
+long pcm_slot_room(int k)
+{
+    long have;
+    if (k < 1 || k >= PCM_SLOTS || slot[k].size <= 0) return -1;
+    have = slot[k].len + (fst_n && fst_k == k ? fst_n : 0);   /* ячейка-файл: ещё и не дописанное в файл */
+    return slot[k].size > have ? slot[k].size - have : 0;
+}
+
+int pcm_slot_append_buf(int k, const uint8_t *d, int n)
+{
+    int r;
+    if (n <= 0) return 0;
+    if (n > 0x8000 || pcm_slot_room(k) < n) return -1;
+    buf_src = d;
+    r = slot_append(k, 0, (uint16_t)n);
+    buf_src = 0;
+    return r;
+}
+
 /* Отладка (pcm4.c, /api/pcm?slotplay=1): готовый файл f длиной len --
  * ячейка-файл k, и сразу пуск, как 03h k 0. */
+/* Стенд: ячейка k в памяти совпадает с d? 0 -- да. */
+int pcm_debug_slot_cmp(int k, const uint8_t *d, long n)
+{
+    if (k < 1 || k >= PCM_SLOTS || !slot[k].d || slot[k].len != n) return -1;
+    return memcmp(slot[k].d, d, (size_t)n) ? -1 : 0;
+}
+
 void pcm_debug_slot_play(int k, FILE *f, long len)
 {
     if (k < 1 || k >= PCM_SLOTS || !f) return;
@@ -1030,6 +1266,8 @@ const char *pcm_wd_report(void)
 void pcm_machine_reset(void)
 {
     int was = gm || st != S_IDLE;
+    ev_add(0x200, (uint8_t)gm, (uint8_t)st);
+    cmd_serial++;
     if (gm) {
         music_off();
         game(0);
@@ -1042,10 +1280,53 @@ void pcm_machine_reset(void)
     if (was) d_resets++;
 }
 
+/* Выключение проигрывателя в настройках (pcm4.c, 17.11.2026): звук долой,
+ * ячейки, файлы ячеек и буферы источника -- в кучу, «проигрывателя нет».
+ * Обратно -- pcm_init. */
+void pcm_release(void)
+{
+    int k;
+    cmd_serial++;
+    if (gm) { music_off(); game(0); }
+    stop_music();
+    if (fst_n) stage_flush();
+    for (k = 1; k < PCM_SLOTS; k++) slot_free(k);
+    free(fst); fst = 0;
+    src_close();
+    bufs_put();
+    ext_n = 0; err = 0; ready = 0; st = S_IDLE; run = 0;
+}
+
 /* Признак жизни «Вектора» со стороны (rev4: команда винта, pcm4.c). */
 void pcm_kick(void)
 {
     if (gm) wd_kick = 1;
+}
+
+/* ПОЧТА ДЛИННОЙ КОМАНДЫ ПОДРЯД (14.11.2026). Два байта адреса после 80h
+ * «Вектор» шлёт, как только ESP забрала предыдущий, но раньше каждый ждал
+ * следующего шага задачи: на плате №1 при загрузке тем Gobliiins 24 мс на
+ * команду (1 КБ). И о конце команды (разряд 4 состояния) ПЛИС узнавала только
+ * со следующим обменом. Теперь после 80h байты адреса забираются здесь же
+ * коротким опросом, а после исполнения -- ещё один обмен: новое состояние
+ * уходит сразу. Следующую команду не ждём: «Вектор» между ними читает винт. */
+static void mail_burst(void)
+{
+    int guard = 0, was = ext_n;
+    while (ext_n > 0 && guard < MAIL_BURST_TRIES) {
+        uint16_t nrp;
+        int m = -1;
+        uint8_t c = (uint8_t)((pcm_state() & 0xFE) | (run ? 0x01 : 0));
+        if (ops.xchg(ops.ctx, c, (uint16_t)wblk, &nrp, &m) < 0) return;
+        if (m >= 0) { pcm_command(m); guard = 0; }
+        else guard++;
+    }
+    if (was > 0 && ext_n == 0) {                /* команда исполнена -- сказать сразу */
+        uint16_t nrp;
+        int m = -1;
+        uint8_t c = (uint8_t)((pcm_state() & 0xFE) | (run ? 0x01 : 0));
+        if (ops.xchg(ops.ctx, c, (uint16_t)wblk, &nrp, &m) == 0 && m >= 0) pcm_command(m);
+    }
 }
 
 int pcm_tick(int max)
@@ -1089,7 +1370,11 @@ int pcm_tick(int max)
         if (rp != wblk) starved = 0;
     }
     else if (st == S_DRAIN && rp == wblk) { st = S_IDLE; run = 0; }
-    if (mail >= 0) { pcm_command(mail); if (!gm) hurry = 200; }
+    if (mail >= 0) {
+        pcm_command(mail);
+        if (!gm) hurry = 200;
+        mail_burst();
+    }
     /* СТОРОЖ ПО ЧАСАМ ESP (14.11.2026). Прежде время шло по позиции выхода
      * ПЛИС (play_frame: wabs - (wblk - rp)), а она прыгает, когда граница
      * кольца отводится назад: на плате №1 сторож насчитал 1,48 с без пинка
@@ -1118,6 +1403,7 @@ int pcm_tick(int max)
             wd_acc_us += dt;
             if (!ext_n && wd_acc_us > (long long)(wd_t > PCM_WD_MIN ? wd_t : PCM_WD_MIN) * 100000LL) {
                 wd_note((long)(wd_acc_us / 1000));
+                ev_add(0x201, 0, 0);
                 wd_acc_us = 0;
                 music_off();
                 game(0);

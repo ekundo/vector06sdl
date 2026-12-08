@@ -21,8 +21,12 @@
  * modem_put и modem_get зовёт задача канала, а modem_poll -- задача модема.
  * Индексы растут без конца, размер -- степень двойки. */
 #define RING 4096                       /* справка и список BBS -- больше 1 КБ разом */
+/* Память кольца -- из кучи при первой записи в него (17.11.2026): статикой две
+ * трубы держали 8 КБ внутренней памяти и у платы, где модемом не пользуются
+ * (на rev4 её не хватало проигрывателю PCM). Заводит писатель -- он у кольца
+ * один; читатель видит указатель после барьера. Кучи нет -- байт теряется. */
 typedef struct {
-    uint8_t           b[RING];
+    uint8_t *volatile b;
     volatile uint32_t w, r;
 } ring_t;
 
@@ -33,6 +37,12 @@ static int      net_out_n;
 
 static int ring_put(ring_t *q, uint8_t b)
 {
+    if (!q->b) {
+        uint8_t *m = malloc(RING);
+        if (!m) return 0;
+        __sync_synchronize();
+        q->b = m;
+    }
     if (q->w - q->r >= RING) return 0;
     q->b[q->w % RING] = b;
     __sync_synchronize();
@@ -42,7 +52,7 @@ static int ring_put(ring_t *q, uint8_t b)
 
 static int ring_get(ring_t *q, uint8_t *b)
 {
-    if (q->w == q->r) return 0;
+    if (q->w == q->r || !q->b) return 0;
     *b = q->b[q->r % RING];
     __sync_synchronize();
     q->r++;
@@ -426,6 +436,22 @@ static int     gm_n;
 static uint8_t gm_buf[256];
 static int     gm_bn, gm_bi;
 
+/* Рабочие строки Gemini -- одним куском из кучи при первом обращении к
+ * капсуле, а не шестью статическими по 1 КБ (17.11.2026, как трубы выше, rev4
+ * 8ca10fd): у платы, где Gemini не открывали, они держали 6 КБ внутренней
+ * памяти. Разом нужны только url и safe (ссылка) и in и rest (точки в пути,
+ * gem_dots внутри gem_join); прочие -- по очереди, в одной задаче модема.
+ * Кучи нет -- ссылка пропускается, переход отказывает, как занятый мост. */
+static struct {
+    char url[GEM_URL + 1], safe[GEM_URL + 1], in[GEM_URL + 1], rest[GEM_URL + 1];
+} *gw;
+
+static int gem_work(void)
+{
+    if (!gw) gw = malloc(sizeof *gw);
+    return gw != 0;
+}
+
 static int is_alnum(int c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); }
 
 static int u8cols(const char *s, int n)
@@ -484,17 +510,19 @@ static void gem_safe(const char *in, char *out, size_t max)
  * модем один, а стек его задачи -- 8 КБ. */
 static void gem_dots(char *url)
 {
-    static char in[GEM_URL + 1], rest[GEM_URL + 1];
+    char *in, *rest;
     char *p = strstr(url, "://"), *o, *i;
     size_t pl;
 
-    if (!p) return;
+    if (!p || !gem_work()) return;
+    in = gw->in;
+    rest = gw->rest;
     p += 3;
     p += strcspn(p, "/?#");
     if (*p != '/') return;
     pl = strcspn(p, "?#");
-    snprintf(in, sizeof in, "%.*s", (int)pl, p);
-    snprintf(rest, sizeof rest, "%s", p + pl);
+    snprintf(in, GEM_URL + 1, "%.*s", (int)pl, p);
+    snprintf(rest, GEM_URL + 1, "%s", p + pl);
     o = p;
     i = in;
     while (*i) {
@@ -616,7 +644,7 @@ static int hexv(int c) { return c >= 'a' ? c - 'a' + 10 : c >= 'A' ? c - 'A' + 1
 /* Ссылка «=> адрес [подпись]». */
 static void gem_link(char *s)
 {
-    static char url[GEM_URL + 1], safe[GEM_URL + 1];
+    char *url, *safe;
     char host[64], sel[SEL_MAX + 2], tail[SEL_MAX + 80];
     const char *path;
     char *ref, *label, type;
@@ -627,10 +655,12 @@ static void gem_link(char *s)
     s += strcspn(s, " ");
     if (*s) { *s++ = 0; while (*s == ' ') s++; }
     label = *s ? s : ref;
-    if (!*ref) return;
-    gem_join(gm_url, ref, url, sizeof url);
+    if (!*ref || !gem_work()) return;
+    url = gw->url;
+    safe = gw->safe;
+    gem_join(gm_url, ref, url, GEM_URL + 1);
     if (!strncasecmp(url, "gemini://", 9)) {
-        gem_safe(url, safe, sizeof safe);
+        gem_safe(url, safe, GEM_URL + 1);
         if (!gem_split(safe, host, sizeof host, &port, &path) && strlen(host) <= HOST_MAX) {
             type = gem_kind(path);
             if (snprintf(sel, sizeof sel, "%s%s", type == '1' ? "" : "!", port == 1965 ? path : safe) <= SEL_MAX) {
@@ -765,9 +795,18 @@ static void gem_go(const char *url, int trust_new)
 /* Строка выбора пришла: путь или адрес, запрос после ТАБ. */
 static void gem_start(void)
 {
-    static char url[GEM_URL + 1];
+    char *url;
     char *s = g_sel, *q;
     int trust = 0;
+
+    if (!gem_work()) {                  /* нет кучи -- как отказ моста (gem_go) */
+        gm_st = GS_HEAD;
+        gm_n = gm_pre = gm_bn = gm_bi = 0;
+        gopher = 2;
+        gem_err("Gemini bridge unavailable, try again", 0);
+        return;
+    }
+    url = gw->url;
 
     g_sel[g_sel_n] = 0;
     gm_raw = 0;
@@ -779,13 +818,13 @@ static void gem_start(void)
     }
     q = strchr(s, '\t');
     if (q) *q++ = 0;
-    if (!strncasecmp(s, "gemini://", 9)) snprintf(url, sizeof url, "%s", s);
-    else snprintf(url, sizeof url, "gemini://%s%s%s", g_host, *s == '/' ? "" : "/", s);
+    if (!strncasecmp(s, "gemini://", 9)) snprintf(url, GEM_URL + 1, "%s", s);
+    else snprintf(url, GEM_URL + 1, "gemini://%s%s%s", g_host, *s == '/' ? "" : "/", s);
     if (q) {                            /* запрос -- процентами весь */
         static const char hex[] = "0123456789ABCDEF";
         size_t n = strcspn(url, "?");
         url[n++] = '?';
-        for (; *q && n + 4 < sizeof url; q++) {
+        for (; *q && n + 4 < GEM_URL + 1; q++) {
             uint8_t c = (uint8_t)*q;
             if (is_alnum(c) || strchr("-._~", c)) url[n++] = (char)c;
             else { url[n++] = '%'; url[n++] = hex[c >> 4]; url[n++] = hex[c & 15]; }
@@ -819,10 +858,12 @@ static void gem_failed(void)
 
 static void gem_redirect(void)
 {
-    static char url[GEM_URL + 1];
+    char *url;
 
     fetch_close();
-    gem_join(gm_url, gm_ln + GEM_LINE / 2, url, sizeof url);
+    if (!gem_work()) { gem_err("Gemini bridge unavailable, try again", 0); gem_end(); return; }
+    url = gw->url;
+    gem_join(gm_url, gm_ln + GEM_LINE / 2, url, GEM_URL + 1);
     if (++gm_hops > GEM_HOPS) { gem_err("Too many redirects", 0); gem_end(); return; }
     if (strncasecmp(url, "gemini://", 9)) { gem_err("Redirect out of Gemini: ", url); gem_end(); return; }
     gem_go(url, 0);

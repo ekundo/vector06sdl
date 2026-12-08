@@ -1,4 +1,4 @@
-/* Модель канала для проверки программ «Вектора» (tools/test_cl.py,
+/* Модель канала для проверки программ «Вектора» (tools/test_setup.py,
  * tools/test_term.py) и для эмулятора: настоящий vchan.c и modem.c, а вместо
  * ПЛИС -- две очереди по 16 байт, как в hdl/vchan.v, и плата в памяти.
  * Собирается в разделяемую библиотеку и зовётся из питона. Эмулятор 8080
@@ -24,17 +24,38 @@ uint8_t (*sim_kvaz)(void) = stub_kvaz;
 int     board_palette(uint8_t pal[SCR_PAL_BYTES]) { return sim_palette(pal); }
 uint8_t combo_diag(uint8_t sel) { (void)sel; return sim_kvaz(); }
 
+#include <stdio.h>
 #include <string.h>
 
 /* ---------------------------------------------------------- плата */
 static board_settings_t cur = BOARD_SETTINGS_DEFAULT;
 int sim_saves;
 
+/* Порядок загрузки, как board.c: без повторов, после первого BD_NONE одни BD_NONE. */
+static int boot_order_ok(const uint8_t *o)
+{
+    unsigned seen = 0;
+    int i, end = 0;
+
+    for (i = 0; i < 6; i++) {
+        if (o[i] == BD_NONE) { end = 1; continue; }
+        if (end || o[i] >= BD_COUNT || (seen & (1u << o[i]))) return 0;
+        seen |= 1u << o[i];
+    }
+    return 1;
+}
+
 int board_settings_valid(const board_settings_t *s)
 {
+    int i;
+
+    for (i = 0; i < (int)sizeof s->keymap; i++)
+        if (s->keymap[i] >= BD_COUNT && s->keymap[i] != BD_NONE) return 0;
     return !(s->dev_off & ~DEV_MASK) && s->fdc_rdy <= 2 && s->fdc_pc <= 0x1F
         && s->vga60 <= 2 && s->vi53_off <= 1 && s->boot <= BOOT_VVOD
-        && s->fdd_cable <= 1 && s->autostart <= 1;
+        && s->fdd_cable <= 2 && s->autostart <= 1 && s->cpy_off <= 1 && s->mouse_left <= 1
+        && (s->vol[0] | s->vol[1] | s->vol[2] | s->vol[3] | s->vol[4] | s->vol[5] | s->vol[6] | s->vol[7]) <= 15
+        && boot_order_ok(s->boot_order);
 }
 void    board_get(board_settings_t *out) { *out = cur; }
 int     board_set(const board_settings_t *s)
@@ -47,6 +68,148 @@ int     board_present(void)   { return 1; }
 uint8_t board_features(void)  { return 0xBF; }
 uint8_t board_features2(void) { return 0x0B; }
 
+/* ---------------------------------------------------------- проигрыватель */
+/* Папка music -- настоящая папка на маке (sim_music_root) и настоящий
+ * music.c: текущая папка, списки, очередь «подряд» -- как в pcm4.c. Сам
+ * проигрыватель (порт 3Ch) -- модель в питоне (tools/test_mp3.py): почту
+ * платы он получает через sim_pcm_cmd, о себе сообщает sim_pcm_now и
+ * счётчиком sim_pcm_serial (pcm_cmd_serial на плате). music.c включён
+ * сюда, а не отдельным файлом: стенды (test_setup, test_term) и эмулятор
+ * собирают канал из vchan_sim.c и vchan.c. По умолчанию папки нет. */
+#define MUSIC_ROOT_MAX 512
+#include "music.c"
+
+void (*sim_pcm_cmd)(int c);
+unsigned long sim_pcm_serial;
+static int sim_now, sim_vol = 16, sim_root;
+int sim_scans;                          /* сколько раз папку читали */
+
+void sim_music_root(const char *p) { music_root(p); sim_root = 1; }
+void sim_pcm_now(int trk, int vol) { sim_now = trk; sim_vol = vol; }
+/* Модель проигрывателя открывает дорожку n: полный путь, как у pcm4.c. */
+int  sim_track_path(int n, char *out, int max) { return music_track_path(n, out, max); }
+
+static void trk_only(void *c, const char *name, int dir)
+{
+    void (**fn)(void *, const char *) = c;
+    if (!dir) (*fn)(0, name);
+}
+int pcm4_tracks(void (*fn)(void *ctx, const char *name), void *ctx)
+{
+    int nf, nt;
+    (void)ctx;
+    sim_scans++;
+    if (!sim_root || music_list(trk_only, &fn, &nf, &nt) < 0) return -1;
+    return nt;
+}
+int pcm4_now(int *vol) { *vol = sim_vol; return sim_now; }
+
+int pcm4_cd(int act, int i)
+{
+    if (act == 1) return music_enter(i);
+    if (act == 2) return music_up();
+    if (act == 3) music_home();
+    return 0;
+}
+int pcm4_list(void (*fn)(void *ctx, const char *name, int dir), void *ctx, int *nf, int *nt,
+              int *depth, char *cwd, int max)
+{
+    sim_scans++;
+    *depth = music_depth();
+    snprintf(cwd, (size_t)max, "%s", music_cwd());
+    if (!sim_root) { *nf = *nt = 0; return -1; }
+    return music_list(fn, ctx, nf, nt);
+}
+int pcm4_play(int n, int m)
+{
+    int c = music_play(n, m);
+    if (c < 0 || !sim_pcm_cmd) return -1;
+    sim_pcm_cmd(c);
+    music_issued(sim_pcm_serial);
+    return 0;
+}
+void pcm4_mode(int m) { music_mode(m); }
+int pcm4_playing(int *here, unsigned *chg, int *mode, int *seq, int *vol, char *path, int max)
+{
+    *here = music_now_here(); *chg = music_changes(); *mode = music_get_mode();
+    *seq = music_seq_on(); *vol = sim_vol;
+    music_now_path(path, max);
+    return sim_now;
+}
+
+/* Виток очереди, как mus_step в pcm4.c. */
+static void sim_queue(void)
+{
+    int c = music_poll(sim_now != 0, sim_pcm_serial);
+    if (c > 0 && sim_pcm_cmd) {
+        sim_pcm_cmd(c);
+        music_issued(sim_pcm_serial);
+    }
+}
+
+/* ---------------------------------------------------------- настройка rev5 */
+/* Числа, имена образов и их списки, как hdd_esp.c, -- для tools/test_setup.py
+ * (настройка платы с «Вектора», doc/SETUP.md). sim_rev5 = 0 -- платы без rev5:
+ * числа -1, STRGET/STRSET/FILE -- VS_OP, как слабые заглушки vchan.c.
+ * setup_enter и setup_leave только считают вызовы. */
+int sim_rev5;
+int sim_setup_enters, sim_setup_leaves;
+static int  r5n[4] = { 1, 0, 0, 0 };            /* kd_vvod, kd_save, vfd_letter, dav_on */
+static char r5s[4][32] = { "kvaz1.edd", "kvaz2.edd", "", "" };
+static char r5l[2][8][32];                      /* списки образов: 0 -- .edd, 1 -- .fdd */
+static int  r5c[2];
+
+void sim_r5_clear(void) { r5c[0] = r5c[1] = 0; }
+void sim_r5_list(int kind, const char *name) { if (r5c[kind] < 8) snprintf(r5l[kind][r5c[kind]++], 32, "%s", name); }
+int  sim_r5_num(int id) { return r5n[id]; }
+const char *sim_r5_str(int id) { return r5s[id]; }
+__attribute__((weak)) void setup_enter(void) { sim_setup_enters++; }
+__attribute__((weak)) void setup_leave(void) { sim_setup_leaves++; }
+
+int rev5_num_get(int id) { return sim_rev5 && id >= 0 && id < 4 ? r5n[id] : -1; }
+int rev5_num_set(int id, int v)
+{
+    if (!sim_rev5 || id < 0 || id > 3 || v < 0 || v > (id == 2 ? 2 : 1)) return -1;
+    r5n[id] = v;
+    return 0;
+}
+int rev5_str_get(int id, char *out, int max)
+{
+    int l;
+    if (!sim_rev5 || id < 0 || id > 3) return -1;
+    l = (int)strlen(r5s[id]);
+    if (l > max) l = max;
+    memcpy(out, r5s[id], (size_t)l);
+    return l;
+}
+int rev5_str_set(int id, const char *name, int len)
+{
+    const char *ext = id < 2 ? ".edd" : ".fdd";
+    int i;
+    if (!sim_rev5 || id < 0 || id > 3 || len < 0 || len >= 29) return -1;
+    for (i = 0; i < len; i++) if (name[i] == '/') return -1;
+    if (len && (len < 5 || strncmp(name + len - 4, ext, 4))) return -1;
+    memcpy(r5s[id], name, (size_t)len);
+    r5s[id][len] = 0;
+    return 0;
+}
+int rev5_file_count(int kind) { return sim_rev5 ? r5c[kind] : -1; }
+int rev5_file_name(int kind, int i, char *out, int max)
+{
+    int l;
+    if (!sim_rev5 || i < 0 || i >= r5c[kind]) return -1;
+    l = (int)strlen(r5l[kind][i]);
+    if (l > max) l = max;
+    memcpy(out, r5l[kind][i], (size_t)l);
+    return l;
+}
+
+/* Настройки платы целиком, для проверок из питона. */
+int sim_mixvol(int i) { return cur.vol[i]; }
+int sim_border(int i) { return cur.boot_order[i]; }
+int sim_keymap(int i) { return cur.keymap[i]; }
+int sim_mouse_left(void) { return cur.mouse_left; }
+
 /* Поле настроек по номеру vchan.h, для проверок из питона. */
 int sim_field(int id)
 {
@@ -58,7 +221,9 @@ int sim_field(int id)
     case VF_VI53_OFF:  return cur.vi53_off;
     case VF_BOOT:      return cur.boot;
     case VF_FDD_CABLE: return cur.fdd_cable;
-    default:           return cur.autostart;
+    case VF_AUTOSTART: return cur.autostart;
+    case VF_CPY_OFF:   return cur.cpy_off;
+    default:           return -1;
     }
 }
 
@@ -113,6 +278,7 @@ void sim_esp(unsigned now_ms)
     polled = 1;
     modem_poll(now_ms);
     vchan_poll(now_ms);
+    sim_queue();
 }
 
 /* Модем -- до первого опроса. */

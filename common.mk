@@ -64,7 +64,8 @@ $(info SDL_LDFLAGS	$(SDL_LDFLAGS))
 
 $(info CFLAGS		$(CFLAGS))
 
-SRCS := $(shell find $(SRC_DIRS) -name *.cpp -or -name *.c -or -name *.s)
+# music.c платы включён в vchan_sim.c, отдельно не собирается
+SRCS := $(filter-out src/combolite/music.c, $(shell find $(SRC_DIRS) -name *.cpp -or -name *.c -or -name *.s))
 OBJS := $(SRCS:%=$(BUILD_DIR)/%.o)
 
 TEST_OBJS := $(TEST_SRCS:%=$(BUILD_DIR)/%.o)
