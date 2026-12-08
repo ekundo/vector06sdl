@@ -59,6 +59,15 @@ public:
         mem = &this->kvaz;
         combo.enable([]() -> uint8_t { return mem->get_last_control(); });
         combo.enable_pcm(mem, Options.combolite_music);
+        // подставной загрузчик, вход в настройку по АР2, настройки платы между запусками;
+        // для оболочки Godot -- переменные окружения COMBOLITE_BOOT (rom|power|vvod), COMBOLITE_SD
+        int boot = Options.combolite_boot;
+        if (const char * e = getenv("COMBOLITE_BOOT")) {
+            boot = !strcmp(e, "rom") ? 0 : !strcmp(e, "power") ? 1 : !strcmp(e, "vvod") ? 2 : boot;
+        }
+        std::string sd = Options.combolite_sd;
+        if (const char * e = getenv("COMBOLITE_SD")) sd = e;
+        combo.enable_setup(mem, boot, Options.combolite_settings, sd);
     }
 
 public:
@@ -194,6 +203,9 @@ public:
             case 0x3c:                                   // ComboLite rev5: почта проигрывателя PCM
                 result = this->combo.pcm_in();
                 break;
+            case 0x3d:                                   // ComboLite rev5: громкость источников смесителя
+                result = this->combo.mix_in();
+                break;
             case 0xd4:
                 result = this->mouse.read();
                 break;
@@ -267,6 +279,7 @@ public:
                     this->realoutput(2, 0);
                     this->realoutput(3, 0);
                 }
+                this->combo.pc3((this->PC & 8) != 0);     // конец загрузки подставного загрузчика (fakerom.v)
                 if (((this->PC & 8) != ruslat) && this->onruslat) {
                     this->onruslat((this->PC & 8) == 0);
                 }
@@ -279,6 +292,7 @@ public:
                 ruslat = this->PC & 8;
                 this->PC = w8;
                 //this->ontapeoutchange(this->PC & 1);
+                this->combo.pc3((this->PC & 8) != 0);
                 if (((this->PC & 8) != ruslat) && this->onruslat) {
                     this->onruslat((this->PC & 8) == 0);
                 }
@@ -370,6 +384,9 @@ public:
                 break;
             case 0x3c:                                   // ComboLite rev5: почта проигрывателя PCM
                 this->combo.pcm_out(w8);
+                break;
+            case 0x3d:                                   // ComboLite rev5: громкость источников смесителя
+                this->combo.mix_out(w8);
                 break;
             case 0x39: case 0x3a:                        // метки замера Gobliiins (GOB_MEAS, GOB_IRQM): в журнал V06X_PITRD
                 {   extern void (*g_pitrd_hook)(int port, int val);

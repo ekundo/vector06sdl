@@ -10,6 +10,7 @@
 #include "cadence.h"
 #include "breakpoint.h"
 #include "board.h"
+#include "combolite/setuphost.h"
 #include "util.h"
 
 extern "C" unsigned char* boots_bin;
@@ -172,6 +173,12 @@ void Board::init()
     cadence::set_cadence(
       this->tv.get_refresh_rate(), cadence_frames, cadence_length);
     io.rgb2pixelformat = tv.get_rgb2pixelformat();
+    // ComboLite: просьбы платы о сбросе (конец загрузки, выход из настройки) -- сюда
+    io.combo.reset_cb = [this](int how) {
+        this->reset(how == BH_RST_LOADER ? ResetMode::LOADER
+                  : how == BH_RST_ROM ? ResetMode::VVODROM : ResetMode::BLKSBR);
+        if (this->hooks.after_reset) this->hooks.after_reset(how == BH_RST_ROM);
+    };
     create_timer();
 }
 
@@ -201,27 +208,51 @@ void Board::set_bootrom(const std::vector<uint8_t>& bootbytes)
     printf("Board::set_bootrom boot.size()=%lu\n", boot.size());
 }
 
+void Board::attach_loader_window()
+{
+    // окно подставного загрузчика: 2 КБ BOOTSq на всей младшей половине, читается только оно,
+    // записи идут в ОЗУ (hdl/fakerom.v)
+    const uint8_t * w = bh_window();
+    this->memory.attach_boot(std::vector<uint8_t>(w, w + BH_WINDOW));
+    bh_loader_started();
+    printf("Board::reset() attached the substitute loader window\n");
+}
+
 void Board::reset(Board::ResetMode mode)
 {
     this->soundnik.reset();
     this->io.mouse.reset();
+    this->io.combo.machine_reset();
 
     switch (mode) {
         case ResetMode::BLKVVOD:
+            // ComboLite: при настройке boot = подставной загрузчик ВВОД и включение ведут в него, не в ПЗУ
+            if (this->io.combo.vvod_loader()) {
+                this->attach_loader_window();
+                break;
+            }
+            // fall through
+        case ResetMode::VVODROM:
             if (this->boot.size() == 0) {
                 this->init_bootrom(
                   (const uint8_t*)&boots_bin, (size_t)boots_bin_len);
             }
             this->memory.attach_boot(boot);
+            bh_window_closed();
             printf("Board::reset() attached boot, size=%u\n",
               (unsigned int)boot.size());
             break;
+        case ResetMode::LOADER:
+            this->attach_loader_window();
+            break;
         case ResetMode::BLKSBR:
             this->memory.detach_boot();
+            bh_window_closed();
             printf("Board::reset() detached boot\n");
             break;
         case ResetMode::LOADROM:
             this->memory.detach_boot();
+            bh_window_closed();
             i8080_jump(Options.pc);
             i8080_setreg_sp(0xc300);
             printf("Board::reset() detached boot, pc=%04x sp=%04x\n",

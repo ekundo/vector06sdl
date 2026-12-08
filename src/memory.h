@@ -72,6 +72,8 @@ public:
     heatmap_t& get_heatmap() { return heatmap; }
     void cool_off_heatmap();
     void export_bytes(uint8_t * dst, uint32_t addr, uint32_t size) const;
+    // обратное: залить size байт с адреса addr (квазидиск), с той же перестановкой адресов, ничего не стирая
+    void import_bytes(const uint8_t * src, uint32_t addr, uint32_t size);
 
     void serialize(std::vector<uint8_t> & to);
     void deserialize(std::vector<uint8_t>::iterator from, uint32_t size);

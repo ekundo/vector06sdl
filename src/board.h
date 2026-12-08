@@ -29,7 +29,9 @@ class Board
     {
         BLKSBR,
         BLKVVOD,
-        LOADROM
+        LOADROM,
+        LOADER,     // ComboLite: СБР с окном подставного загрузчика (ПЗУ выключено)
+        VVODROM     // ComboLite: ВВОД, но только ПЗУ (без решения платы)
     };
 
   private:
@@ -82,6 +84,7 @@ class Board
         std::function<void(int)> frame;
         std::function<void(void)> device_frame;   // устройства, которым нужен кадр (ComboLite)
         std::function<void(int)> jump;
+        std::function<void(bool)> after_reset;    // ComboLite: после сброса по просьбе платы (оболочка Godot держит свой флаг автозапуска)
     } hooks;
 
     // a hack to pass return value from io.onread
@@ -90,6 +93,7 @@ class Board
   private:
     void refresh_watchpoint_listeners(void);
     void init_bootrom(const uint8_t* src, size_t size);
+    void attach_loader_window();
 
   public:
     Board(Memory& _memory, IO& _io, PixelFiller& _filler, Soundnik& _snd,

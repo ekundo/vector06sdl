@@ -6,6 +6,7 @@
 #include "vio.h"
 #include "tv.h"
 #include "board.h"
+#include "combolite/setuphost.h"
 #include "emulator.h"
 #include "options.h"
 #include "keyboard.h"
@@ -238,7 +239,7 @@ int main(int argc, char ** argv)
         int seq = 0;
         io.onruslat = [&seq](bool ruslat) {
             seq = (seq << 1) | (ruslat ? 1 : 0);
-            if ((seq & 15) == 6) {
+            if ((seq & 15) == 6 && !bh_window_on()) {   // с подставным загрузчиком автозапуск ведёт плата (fakerom.v)
                 board.reset(Board::ResetMode::BLKSBR);
                 io.onruslat = nullptr;
             }
@@ -276,8 +277,12 @@ int main(int argc, char ** argv)
         io.combo.poll_us = Options.combolite_poll_us;
         io.combo.trace = Options.combolite_trace;
         io.combo.clock = []() -> size_t { return board.get_cycles(); };
+        io.combo.kd_reload = []() { if (Options.eddfile.size() != 0) load_edd(memory); };
         io.enable_combolite();
         board.hooks.device_frame = []() { io.combo.frame(board.get_frame_no()); };
+        // включение: при настройке boot = подставной загрузчик машина стартует с него (первый ВВОД
+        // до enable_combolite был в ПЗУ)
+        if (Options.romfile.length() == 0) board.reset(Board::ResetMode::BLKVVOD);
     }
 
     // V06X_STATE: снимок состояния (save_state оболочки Godot, сброс записи F8: state_start.bin) -- прогон с него

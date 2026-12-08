@@ -24,6 +24,7 @@ _options Options =
     .combolite = false,
     .combolite_poll_us = 10000,
     .combolite_trace = false,
+    .combolite_boot = -1,
     .max_frame = -1,
     .vsync = false,
 #if defined(__ANDROID__) || defined(__GODOT__)
@@ -77,6 +78,9 @@ void options(int argc, char ** argv)
         ("combolite-poll-us", po::value<int>(), "ComboLite: ESP polls the channel every N us of Vector time (default 10000, as on the board; 0 = on every port access)")
         ("combolite-trace", "ComboLite: print bytes sent from the ESP to the Vector, per frame")
         ("combolite-music", po::value<std::string>(), "ComboLite: folder of PCM player tracks, port 3Ch (default $COMBOLITE_MUSIC or ~/Music/ComboLite)")
+        ("combolite-boot", po::value<std::string>(), "ComboLite rev5: boot setting rom|power|vvod (power: substitute loader at power-on, vvod: after BLK+VVOD too); default as saved in the settings file")
+        ("combolite-sd", po::value<std::string>(), "ComboLite rev5: folder of the emulated SD card (*.edd, fdd/*.fdd) for the image lists of SETUP.COM (default $COMBOLITE_SD)")
+        ("combolite-settings", po::value<std::string>(), "ComboLite rev5: board settings file (default $COMBOLITE_SETTINGS or the Godot user data folder of v06x)")
         ("log", po::value<std::string>(), "fdc,audio,video print debug info from systems")
         ("autostart", "autostart based on RUS/LAT blinkage")
         ("max-frame", po::value<int>(), "run emulation for this many frames then exit")
@@ -194,6 +198,14 @@ void options(int argc, char ** argv)
         Options.combolite_trace = vm.count("combolite-trace") > 0;
         if (vm.count("combolite-music"))
             Options.combolite_music = vm["combolite-music"].as<std::string>();
+        if (vm.count("combolite-boot")) {
+            std::string b = vm["combolite-boot"].as<std::string>();
+            Options.combolite_boot = b == "rom" ? 0 : b == "power" ? 1 : b == "vvod" ? 2 : -1;
+        }
+        if (vm.count("combolite-sd"))
+            Options.combolite_sd = vm["combolite-sd"].as<std::string>();
+        if (vm.count("combolite-settings"))
+            Options.combolite_settings = vm["combolite-settings"].as<std::string>();
         if (vm.count("hdd")) {
             Options.hddfile = vm["hdd"].as<std::string>();
         }

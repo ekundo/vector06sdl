@@ -36,6 +36,7 @@
 #include <string>
 #include <stdlib.h>
 #include "combolite/pcm_host.h"
+#include "combolite/setuphost.h"
 extern "C" uint8_t pcm_state(void);   // combolite/pcm_play.c: PCM_ST_* (журнал V06X_PCMLOG)
 
 extern bool g_pcm_on;           // sound.cpp: шагать проигрыватель PCM
@@ -98,6 +99,39 @@ public:
         if (pcm) pcm_host_out((uint8_t)v);
     }
 
+
+    // ПОДСТАВНОЙ ЗАГРУЗЧИК И НАСТРОЙКА (setuphost.h). Квазидиск 1 -- в Memory, сброс машины --
+    // обратным вызовом, его ставит Board::init.
+    bool setup = false, powered = false;
+    std::function<void(int)> reset_cb;          // BH_RST_*: сбросить машину
+    std::function<void(void)> kd_reload;        // квазидиски из образов (--edd); нет -- как есть
+    // boot: -1 -- как в файле настроек, 0 ПЗУ, 1 при включении, 2 и после ВВОД
+    void enable_setup(Memory * m, int boot, const std::string & settings, const std::string & sd)
+    {
+        static Memory * mem;
+        mem = m;
+        static bh_host_t host;
+        host.kd_dump = [](uint8_t * dst) { mem->export_bytes(dst, 0x10000, BH_KD_BYTES); };
+        host.kd_fill = [](const uint8_t * src) { mem->import_bytes(src, 0x10000, BH_KD_BYTES); };
+        host.kd_reload = kd_reload ? +[]() { if (self()->kd_reload) self()->kd_reload(); } : nullptr;
+        host.reset = [](int how) { if (self()->reset_cb) self()->reset_cb(how); };
+        std::string path = settings.empty() ? std::string(bh_default_settings_path()) : settings;
+        bh_init(&host, path.c_str(), sd.empty() ? nullptr : sd.c_str(), boot);
+        setup = true;
+    }
+    // ВВОД или включение: взвести подставной загрузчик вместо ПЗУ? Первый вызов -- включение.
+    bool vvod_loader()
+    {
+        if (!on || !setup) return false;
+        bool power = !powered;
+        powered = true;
+        return bh_vvod_loader(power) != 0;
+    }
+    void pc3(bool level) { if (setup) bh_pc3(level); }
+    void machine_reset() { if (setup) { bh_mix_reset(); } }
+    int mix_in() { return setup ? bh_mix_in() : 0xff; }
+    void mix_out(int v) { if (setup) bh_mix_out(v); }
+
     void enable(uint8_t (*kvaz)(void))
     {
         on = true;
@@ -129,6 +163,8 @@ public:
     {
         if (!on) return;
         sync();
+        static const bool log = getenv("V06X_COMBOLOG") != nullptr;   // байты канала от «Вектора» в stderr
+        if (log && port == 0x28) fprintf(stderr, "chan> %02X\n", val & 0xff);
         sim_out(port, val);
     }
 
@@ -136,6 +172,7 @@ public:
     {
         if (!on) return;
         sync();
+        if (setup) bh_frame();
         if (trace && to_vec) {
             printf("combolite: frame %d: %u bytes ESP -> Vector, %u polls, %u empty reads\n",
                    frame_no, to_vec, polls, empty);

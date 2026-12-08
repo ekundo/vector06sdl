@@ -8,6 +8,7 @@
 #include "vio.h"
 #include "tv.h"
 #include "board.h"
+#include "combolite/setuphost.h"
 #include "emulator.h"
 #include "options.h"
 #include "keyboard.h"
@@ -138,7 +139,7 @@ void install_ruslat_handler(v06x_user_data* v)
     io.onruslat = [v](bool ruslat_new) {
         if (v->autostart_armed) {
             v->autostart_seq = (v->autostart_seq << 1) | (ruslat_new ? 1 : 0);
-            if ((v->autostart_seq & 15) == 6) {
+            if ((v->autostart_seq & 15) == 6 && !bh_window_on()) {   // с подставным загрузчиком автозапуск ведёт плата
                 board.reset(Board::ResetMode::BLKSBR);
                 v->autostart_armed = false;
             }
@@ -188,7 +189,9 @@ godot_variant V06X_Init(godot_object* p_instance, void* p_method_data,
     io.combo.clock = []() -> size_t { return board.get_cycles(); };
     io.enable_combolite();
     board.hooks.device_frame = []() { io.combo.frame(board.get_frame_no()); cmd_tap_frame(); };
+    board.hooks.after_reset = [v](bool rom) { v->autostart_armed = rom && Options.autostart; };
 
+    // включение: при настройке boot = подставной загрузчик машина стартует с него (setuphost.h)
     board.reset(Board::ResetMode::BLKVVOD);
     v->autostart_armed = Options.autostart;
 

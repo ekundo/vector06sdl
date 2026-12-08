@@ -77,7 +77,7 @@ public:
         return this->ay13 & 4 ? this->envx++ : 15 - this->envx++;
     }
 
-    float step(int ena0, int ena1, int ena2) 
+    float step(float ena0, float ena1, float ena2) 
     {
         if (++this->envc >= (this->ayr[11] << 1 | this->ayr[12] << 9)) {
             this->envc = 0;
@@ -179,7 +179,7 @@ public:
         this->last = 0;
     }
 
-    float step2(int instr_time, int ena0, int ena1, int ena2) 
+    float step2(int instr_time, float ena0, float ena1, float ena2) 
     {
         this->ayAccu += 7 * instr_time;
         float aysamp = 0;

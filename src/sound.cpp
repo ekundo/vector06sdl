@@ -10,6 +10,7 @@
 
 #include "resampler.h"
 #include "combolite/pcm_host.h"
+#include "combolite/setuphost.h"
 #include "i8080.h"
 #include <cstdio>
 #include <cstdlib>
@@ -195,10 +196,17 @@ void Soundnik::soundSteps(int nclk1m5, int tapeout, int covox, int tapein)
     covox = covox - 255;
     int ech0 = Options.enable.timer_ch0,
         ech1 = Options.enable.timer_ch1, 
-        ech2 = Options.enable.timer_ch2,
-        aych0 = Options.enable.ay_ch0,
-        aych1 = Options.enable.ay_ch1,
-        aych2 = Options.enable.ay_ch2;
+        ech2 = Options.enable.timer_ch2;
+    // громкость источников смесителя платы (порт 3Dh и настройка SETUP.COM): 15 -- полная, ступень 3 дБ
+    static unsigned mixseen = ~0u;
+    static float mixg[8] = { 1, 1, 1, 1, 1, 1, 1, 1 };
+    if (bh_active() && mixseen != bh_mix_serial()) {
+        mixseen = bh_mix_serial();
+        for (int i = 0; i < 8; ++i) mixg[i] = bh_mix_gain(i);
+    }
+    float aych0 = Options.enable.ay_ch0 * mixg[0],
+          aych1 = Options.enable.ay_ch1 * mixg[1],
+          aych2 = Options.enable.ay_ch2 * mixg[2];
 
     for (int clk = 0; clk < nclk1m5; ++clk) {
         float ay = this->aywrapper.step2(2, aych0, aych1, aych2);
@@ -209,9 +217,9 @@ void Soundnik::soundSteps(int nclk1m5, int tapeout, int covox, int tapein)
          * владельца 14.11.2026; до того ВИ53 и PC0 были 63 против 510 у канала
          * AY); вход магнитофона плата не смешивает */
         const float bw = 1.f;
-        float soundf = (this->timerwrapper.singlestep(ech0, ech1, ech2)) * Options.volume.timer * bw
-            + (tapeout * bw + tapein) * Options.volume.beeper
-            + Options.volume.covox * (covox/256.0f)
+        float soundf = (this->timerwrapper.singlestep(ech0, ech1, ech2)) * Options.volume.timer * bw * mixg[3]
+            + (tapeout * bw * mixg[4] + tapein) * Options.volume.beeper
+            + Options.volume.covox * (covox/256.0f) * mixg[7]
             + Options.volume.ay * ay;
 
         {   // V06X_SPKLOG=путь: каждое изменение сигнала динамика -- выходы счётчиков ВИ53 (разряды 0..2) и PC0 (разряд 3)
@@ -226,7 +234,7 @@ void Soundnik::soundSteps(int nclk1m5, int tapeout, int covox, int tapein)
                 int16_t l, r;
                 pcm_phase -= 1500000;
                 pcm_host_step(&l, &r);
-                pcm_value = (l + r) / 65536.f;          // выход моно: среднее каналов
+                pcm_value = (l * mixg[5] + r * mixg[6]) / 65536.f;   // выход моно: среднее каналов, у каждого своя громкость
             }
             soundf += Options.volume.pcm * pcm_value;
         }

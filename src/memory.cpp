@@ -261,6 +261,13 @@ void Memory::export_bytes(uint8_t * dst, uint32_t addr, uint32_t size) const
     }
 }
 
+void Memory::import_bytes(const uint8_t * src, uint32_t addr, uint32_t size)
+{
+    for (uint32_t i = 0; i < size; ++i) {
+        uint32_t phys = this->tobank(addr + i);
+        if (phys < sizeof(this->bytes)) this->bytes[phys] = src[i];
+    }
+}
 
 auto Memory::get_mode_stack() const -> const bool
 {
