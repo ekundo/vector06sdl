@@ -24,12 +24,16 @@ static int     tx_head, tx_len;
 
 /* Режим канала: модем, пока сразу после очистки не пришла строка VCHAN_CL. */
 static const char cl_word[] = VCHAN_CL;
+static const char bq_word[] = VCHAN_BQ;
+static int      cand = 3;               /* какие слова ещё могут совпасть: разряд 0 — CL, 1 — BQ */
+static int      bqn = -1;                  /* короткий запрос: сколько из двух байт получено */
+static uint8_t  bqb[2];
 static int      frames;                 /* 1 — кадры настроек */
 static int      fresh = 1;              /* очистка была, VCHAN_CL ещё может прийти */
 static int      held;                   /* сколько знаков VCHAN_CL уже совпало */
 
 static void tn_free(void);
-void vchan_reset(void) { st = R_SYNC; frames = 0; fresh = 1; held = 0; tn_free(); }
+void vchan_reset(void) { st = R_SYNC; frames = 0; fresh = 1; held = 0; cand = 3; bqn = -1; tn_free(); }
 int  vchan_frames(void) { return frames; }
 
 static void tx_put(uint8_t b)
@@ -364,6 +368,29 @@ static void tracks(void)
     reply(VS_OP, 0, 0);
 }
 
+/* Запрос загрузчика: устройство BD_* для кода клавиш keys и попытки k. Попытка 0 решает, входить ли в настройку
+ * (АР2) или вернуть квазидиск после прошлой, не доведённой до выхода. short_q — короткий запрос VCHAN_BQ: вход в
+ * настройку отвечает VCHAN_BQ_SETUP (КД, но другая иконка), кадровый BOOTQ — BD_KVAZ, как раньше. */
+static int boot_query(uint8_t keys, uint8_t k, int short_q)
+{
+    board_settings_t s;
+    int r, setup = 0;
+
+    if (k == 0) {
+        if (!(keys & 0x04)) { setup_enter(); setup = 1; }
+        else                   setup_abort();
+    }
+    board_get(&s);
+    r = board_boot_dev(&s, keys, k);
+    board_kd_swap(r == BD_KVAZ2);                   /* второй квазидиск: плата меняет их местами */
+    if (r == BD_KVAZ2) r = BD_KVAZ;
+    if (short_q) {
+        if (setup && r == BD_KVAZ) r = VCHAN_BQ_SETUP;
+        else if (r == BD_TAPE)     r = VCHAN_BQ_TAPE;
+    }
+    return r;
+}
+
 static void handle(void)
 {
     board_settings_t s;
@@ -436,13 +463,7 @@ static void handle(void)
         uint8_t r;
 
         if (len != 2) { reply(VS_LEN, 0, 0); return; }
-        if (data[1] == 0) {
-            if (!(data[0] & 0x04)) setup_enter();
-            else                   setup_abort();
-        }
-        r = (uint8_t)board_boot_dev(&s, data[0], data[1]);
-        board_kd_swap(r == BD_KVAZ2);                   /* второй квазидиск: плата меняет их местами */
-        if (r == BD_KVAZ2) r = BD_KVAZ;
+        r = (uint8_t)boot_query(data[0], data[1], 0);
         reply(VS_OK, &r, 1);
         return;
     }
@@ -530,16 +551,29 @@ static void frame_rx(uint8_t b, uint32_t now_ms)
  * видит разницы: «AT*CL» у него — обычная неизвестная команда. */
 void vchan_rx(uint8_t b, uint32_t now_ms)
 {
-    int i;
+    int i, m;
     if (frames) { frame_rx(b, now_ms); return; }
+    if (bqn >= 0) {                     /* короткий запрос: код клавиш и номер попытки, ответ — байт */
+        bqb[bqn++] = b;
+        if (bqn == 2) {
+            tx_put((uint8_t)boot_query(bqb[0], bqb[1], 1));
+            bqn = -1; fresh = 0; cand = 3; held = 0;
+        }
+        return;
+    }
     if (fresh) {
-        if (b == (uint8_t)cl_word[held]) {
-            if (cl_word[++held]) return;
-            frames = 1; fresh = 0; held = 0; st = R_SYNC;
+        m = 0;
+        if ((cand & 1) && b == (uint8_t)cl_word[held]) m |= 1;
+        if ((cand & 2) && b == (uint8_t)bq_word[held]) m |= 2;
+        if (m) {
+            cand = m; ++held;
+            if ((m & 1) && !cl_word[held]) { frames = 1; fresh = 0; held = 0; cand = 3; st = R_SYNC; return; }
+            if ((m & 2) && !bq_word[held]) { bqn = 0; held = 0; return; }
             return;
         }
+        /* общее начало «AT*» совпало с обоими, расхождение — на четвёртом знаке: отдать модему то, что придержали */
         for (i = 0; i < held; i++) modem_put((uint8_t)cl_word[i]);
-        fresh = 0; held = 0;
+        fresh = 0; held = 0; cand = 3;
     }
     modem_put(b);
 }
