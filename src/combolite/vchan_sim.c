@@ -37,7 +37,7 @@ static int boot_order_ok(const uint8_t *o)
     unsigned seen = 0;
     int i, end = 0;
 
-    for (i = 0; i < 6; i++) {
+    for (i = 0; i < 7; i++) {
         if (o[i] == BD_NONE) { end = 1; continue; }
         if (end || o[i] >= BD_COUNT || (seen & (1u << o[i]))) return 0;
         seen |= 1u << o[i];
@@ -156,10 +156,14 @@ int sim_rev5;
 int sim_setup_enters, sim_setup_leaves;
 static int  r5n[4] = { 3, 0, 0, 0 };            /* kd_vvod, kd_save (маски дисков), vfd_letter, dav_on */
 static char r5s[4][32] = { "kvaz1.edd", "kvaz2.edd", "", "" };
-static char r5l[2][8][32];                      /* списки образов: 0 -- .edd, 1 -- .fdd */
-static int  r5c[2];
+static char r5l[3][8][32];                      /* списки: 0 -- .edd, 1 -- .fdd, 2 -- сети Wi-Fi */
+static int  r5c[3];
+static char wf_ssid[33], wf_pass[64];           /* Wi-Fi: заданное, ждёт WIFI */
+static int  wf_have, wf_plen;
+char sim_wifi_ssid[33], sim_wifi_pass[64];      /* что «сохранила» плата (WIFI) */
+int  sim_wifi_applies;
 
-void sim_r5_clear(void) { r5c[0] = r5c[1] = 0; }
+void sim_r5_clear(void) { r5c[0] = r5c[1] = r5c[2] = 0; }
 void sim_r5_list(int kind, const char *name) { if (r5c[kind] < 8) snprintf(r5l[kind][r5c[kind]++], 32, "%s", name); }
 int  sim_r5_num(int id) { return r5n[id]; }
 const char *sim_r5_str(int id) { return r5s[id]; }
@@ -176,6 +180,13 @@ int rev5_num_set(int id, int v)
 int rev5_str_get(int id, char *out, int max)
 {
     int l;
+    if (sim_rev5 && id >= 4 && id <= 6) {          /* Wi-Fi: имя -- заданное или сохранённое, пароль пуст */
+        const char *s = id != 4 ? "" : wf_have ? wf_ssid : sim_wifi_ssid;
+        l = (int)strlen(s);
+        if (l > max) l = max;
+        memcpy(out, s, (size_t)l);
+        return l;
+    }
     if (!sim_rev5 || id < 0 || id > 3) return -1;
     l = (int)strlen(r5s[id]);
     if (l > max) l = max;
@@ -186,11 +197,31 @@ int rev5_str_set(int id, const char *name, int len)
 {
     const char *ext = id < 2 ? ".edd" : ".fdd";
     int i;
+    if (sim_rev5 && id >= 4 && id <= 6) {
+        if (len < 0 || (id == 4 && (len < 1 || len > 32))) return -1;
+        if (id == 4) { memcpy(wf_ssid, name, (size_t)len); wf_ssid[len] = 0; wf_have = 1; wf_plen = 0; wf_pass[0] = 0; return 0; }
+        if (id == 5) wf_plen = 0;
+        if (wf_plen + len > 63) return -1;
+        memcpy(wf_pass + wf_plen, name, (size_t)len);
+        wf_plen += len;
+        wf_pass[wf_plen] = 0;
+        return 0;
+    }
     if (!sim_rev5 || id < 0 || id > 3 || len < 0 || len >= 29) return -1;
     for (i = 0; i < len; i++) if (name[i] == '/') return -1;
     if (len && (len < 5 || strncmp(name + len - 4, ext, 4))) return -1;
     memcpy(r5s[id], name, (size_t)len);
     r5s[id][len] = 0;
+    return 0;
+}
+void rev5_file_rescan(int kind) { (void)kind; }
+int rev5_wifi_apply(void)
+{
+    if (!wf_have) return -1;
+    memcpy(sim_wifi_ssid, wf_ssid, sizeof sim_wifi_ssid);
+    memcpy(sim_wifi_pass, wf_pass, sizeof sim_wifi_pass);
+    wf_have = 0; wf_plen = 0; wf_pass[0] = 0;
+    sim_wifi_applies++;
     return 0;
 }
 int rev5_file_count(int kind) { return sim_rev5 ? r5c[kind] : -1; }

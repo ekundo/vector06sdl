@@ -59,6 +59,7 @@ __attribute__((weak)) int rev5_num_set(int id, int v) { (void)id; (void)v; retur
 __attribute__((weak)) int rev5_str_get(int id, char *out, int max) { (void)id; (void)out; (void)max; return -1; }
 __attribute__((weak)) int rev5_str_set(int id, const char *name, int len) { (void)id; (void)name; (void)len; return -1; }
 __attribute__((weak)) int rev5_file_count(int kind) { (void)kind; return -1; }
+__attribute__((weak)) void board_kd_swap(int on) { (void)on; }
 __attribute__((weak)) void rev5_file_rescan(int kind) { (void)kind; }
 __attribute__((weak)) int rev5_wifi_apply(void) { return -1; }
 __attribute__((weak)) int rev5_file_name(int kind, int i, char *out, int max)
@@ -439,6 +440,8 @@ static void handle(void)
             else                   setup_abort();
         }
         r = (uint8_t)board_boot_dev(&s, data[0], data[1]);
+        board_kd_swap(r == BD_KVAZ2);                   /* второй квазидиск: плата меняет их местами */
+        if (r == BD_KVAZ2) r = BD_KVAZ;
         reply(VS_OK, &r, 1);
         return;
     }

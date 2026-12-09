@@ -39,7 +39,8 @@
 #define DEV_IDE    0x08
 #define DEV_AY     0x10
 #define DEV_MIRROR 0x20
-#define DEV_MASK   0x3F
+#define DEV_BLIT   0x40
+#define DEV_MASK   0x7F
 
 typedef struct {
     uint8_t dev_off;    /* DEV_*: 1 -- устройство не отвечает на шине */
@@ -69,7 +70,7 @@ typedef struct {
                            переставлены, ESP меняет их сама (mouse_esp.c) */
     /* Загрузка подставным загрузчиком (doc/SETUP.md, способ A): загрузчик
      * отдаёт плате код клавиш, плата отвечает номером устройства. */
-    uint8_t boot_order[6]; /* порядок устройств BD_*, 0xFF -- конец списка; без
+    uint8_t boot_order[7]; /* порядок устройств BD_*, 0xFF -- конец списка; без
                               повторов. Устройства вне списка не пробуются */
     uint8_t keymap[31];    /* разовая замена порядка: по маске F1..F5 (F1 -- разряд
                               0, F5 -- разряд 4, маска 1..31, ячейка маска-1)
@@ -85,7 +86,10 @@ typedef struct {
 #define BD_NET      3       /* сетевой адаптер */
 #define BD_ROMMOD   4       /* модуль внешнего ППЗУ */
 #define BD_TAPE     5       /* магнитофон */
-#define BD_COUNT    6
+#define BD_KVAZ2    6       /* квазидиск 11h: плата меняет квазидиски местами на время загрузки,
+                               загрузчик получает BD_KVAZ (vchan.c, BOOTQ; hdl/top.v, dev_off[7]) */
+#define BD_COUNT    7
+#define DEV_SWAPKD  0x80    /* dev_off: подмена квазидисков, пока открыто окно загрузчика (не настройка) */
 #define BD_NONE     0xFF
 
 /* Чем грузится машина. Настройка живёт в прошивке: при включении ESP сама
@@ -101,7 +105,7 @@ typedef struct {
  * «Out of Range»). Сохранённая запись любой версии несёт vga60 сама, выбор
  * хозяина при обновлении не трогается. */
 #define BOARD_SETTINGS_DEFAULT { 0, 1, 0, 1, 0, BOOT_ROM, 0, 1, { 15, 15, 15, 15, 15, 15, 15, 15 }, 0, 0, \
-      { BD_KVAZ, BD_HDD, BD_FDD, BD_NET, BD_ROMMOD, BD_TAPE }, BOARD_KEYMAP_DEFAULT }
+      { BD_KVAZ, BD_HDD, BD_FDD, BD_NET, BD_ROMMOD, BD_TAPE, BD_NONE }, BOARD_KEYMAP_DEFAULT }
 
 /* Как у загрузчика ImproverX и нашего boots: F1 магнитофон, F2 винт, F1+F2 дисковод,
  * F1+F3 сеть, F5 МППЗУ; остальные сочетания ничего не меняют. */
@@ -132,7 +136,7 @@ static inline int board_boot_dev(const board_settings_t *s, int keys, int k)
         if (k == 0) return first;
         n = 1;
     }
-    for (i = 0; i < 6; i++) {
+    for (i = 0; i < 7; i++) {
         if (s->boot_order[i] == BD_NONE) break;
         if (s->boot_order[i] == first) continue;
         if (n++ == k) return s->boot_order[i];
@@ -141,6 +145,7 @@ static inline int board_boot_dev(const board_settings_t *s, int keys, int k)
 }
 
 int  board_settings_valid(const board_settings_t *s);
+void board_kd_swap(int on);          /* BOOTQ: 1 -- подменить квазидиски на время окна загрузчика, 0 -- снять */
 
 /* Прочитать набор узлов. 0 -- битстрим знает блоки 4 и 5, иначе -1 (старый
  * битстрим, ПЛИС не загружена, обрыв SPI). */
@@ -149,6 +154,20 @@ int     board_present(void);        /* последний board_probe удалс
 uint8_t board_features(void);       /* BF_*, ноль без board_present */
 uint8_t board_features2(void);      /* BF2_* */
 int     board_rev5(void);           /* битстрим rev5: джойстики, ВГ93 у ESP, винт в ПЛИС */
+/* rev5 (02.12.2026): мышь и ход громкости считает ESP раз в 2 мс
+ * (board_tick_esp.c). */
+void    board_tick_start(void);
+/* Блиттер rev5 (blit_esp.c): своя задача; ящик, запрос кадра и изменённые
+ * блоки квазидиска ей отдают такт и hdd_esp.c. */
+void    blit_start(void);
+void    blit_mailbox(uint8_t w);
+void    blit_frame_request(void);
+void    blit_kd_blocks(uint16_t v);
+void    blit_fpga_reset(void);
+void    kvaz_poll_dirty(void);
+void    board_tick_mouse(uint8_t btn, int8_t dx, int8_t dy, int8_t wh);
+void    board_tick_mouse_present(int on);
+void    board_tick_fpga_reset(void);
 /* Копировщик 3Eh (hdd_esp.c): hw -- заведён (ПЛИС с проигрывателем, у rev5
  * почта есть всегда), on -- работает сейчас. Слабая ссылка: без hdd_esp.c
  * (мак, rev2) -- нули и -1. */
@@ -247,6 +266,8 @@ int  board_snap_present(void);
  * показанные), из свежего снимка:
  *   0..3   "VDL1"
  *   4      разряд 0 -- здесь все показанные строки (браузер чистит своё)
+ *   5      горизонтальная прокрутка (порт 3Bh, rev5): точка экрана x -- точка
+ *          памяти x + n по кругу; сдвигает браузер, строки -- как в памяти
  *   8..11  номер кадра (since для следующего запроса), младший байт первым
  *   12     карта: 256 байт, строка экрана -> строка памяти
  *   268    32 байта: строки памяти в ответе, разряд r mod 8 байта r / 8

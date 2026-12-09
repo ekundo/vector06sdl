@@ -6,6 +6,7 @@
 #ifndef COMBO_H
 #define COMBO_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 /* команды (см. заголовок hdl/ide_remote.v) */
@@ -238,6 +239,15 @@ void    combo_cmd_arg(uint8_t cmd, uint8_t arg);
 /* Отчёт мыши, пакет C_MOUSE целиком в одной выборке: оборванный ПЛИС
  * выбрасывает. Числа -- как в отчёте USB HID, со знаком. */
 void    combo_mouse(uint8_t buttons, int8_t dx, int8_t dy, int8_t wheel);
+/* rev5 (02.12.2026): регистры мыши готовыми (hdl/mouse.v, fw/mouse_tab.c) и
+ * журнал ПЛИС: сброс мыши, легшие посылки, цели громкости, ящик 3Fh
+ * (board_tick_esp.c). */
+void    combo_mouse_tab(uint8_t hdr, const uint8_t regs[16]);
+void    combo_board_log(uint8_t out[14]);
+/* Блиттер: признак g порта 3Fh, страница слоя, «досчитала»; пометки строк
+ * слоя (combo.c, hdl/fb_snap.v). */
+void    combo_blit_ctl(int ready, int page, int go);
+void    combo_blit_marks(const uint8_t *rows, size_t n);
 
 /* Карта блоков зеркала, 32 байта. Чтение гасит: блок, записанный машиной
  * после чтения, придёт в следующий раз. */
@@ -287,6 +297,10 @@ void    combo_block_write_n(int buf);                      /* буфер N -> с
  * после каждого слова указатель прибавляет 2. Байт по указателю -- первый
  * байт пары в буфере. */
 void    combo_xaddr(uint32_t a);
+/* rev5: разряд 21 указателя -- перенос одного слова (блиттер пишет заголовок
+ * кольца, не задевая соседних байт): C_SEC_WR/RD двигают только последнее
+ * слово буфера (байты 510-511). Следующий combo_xaddr без разряда его снимает. */
+#define COMBO_XADDR_ONE 0x200000u
 void    combo_kd_dirty(uint8_t map[2]);
 uint8_t combo_vfd_state(void);
 
