@@ -97,7 +97,7 @@ static void fields(const board_settings_t *s, uint8_t f[VF_COUNT])
  * чтобы пары SET применялись вместе или никак. */
 static int rev5_num_ok(int field, int v)
 {
-    return v >= 0 && v <= (field == VF_VFD_LETTER ? 2 : 1);
+    return v >= 0 && v <= (field == VF_VFD_LETTER ? 2 : field == VF_KD_VVOD || field == VF_KD_SAVE ? 3 : 1);
 }
 
 /* Имена полей (FNAME): как у полей board_settings_t, по номеру поля. */
