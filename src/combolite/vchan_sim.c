@@ -156,7 +156,7 @@ int sim_rev5;
 int sim_setup_enters, sim_setup_leaves;
 static int  r5n[6] = { 3, 0, 0, 0, 0, 0 };            /* kd_vvod, kd_save (маски дисков), vfd_letter, dav_on */
 static char r5s[4][32] = { "kvaz1.edd", "kvaz2.edd", "", "" };
-static char r5l[3][8][32];                      /* списки: 0 — .edd, 1 — .fdd, 2 — сети Wi-Fi */
+static char r5l[3][64][32];                      /* списки: 0 — .edd, 1 — .fdd, 2 — сети Wi-Fi */
 static int  r5c[3];
 static char wf_ssid[33], wf_pass[64];           /* Wi-Fi: заданное, ждёт WIFI */
 static int  wf_have, wf_plen;
@@ -164,7 +164,7 @@ char sim_wifi_ssid[33], sim_wifi_pass[64];      /* что «сохранила»
 int  sim_wifi_applies;
 
 void sim_r5_clear(void) { r5c[0] = r5c[1] = r5c[2] = 0; }
-void sim_r5_list(int kind, const char *name) { if (r5c[kind] < 8) snprintf(r5l[kind][r5c[kind]++], 32, "%s", name); }
+void sim_r5_list(int kind, const char *name) { if (r5c[kind] < 64) snprintf(r5l[kind][r5c[kind]++], 32, "%s", name); }
 int  sim_r5_num(int id) { return r5n[id]; }
 void sim_r5_setnum(int id, int v) { r5n[id] = v; }
 const char *sim_r5_str(int id) { return r5s[id]; }
