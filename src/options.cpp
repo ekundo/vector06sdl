@@ -25,6 +25,12 @@ _options Options =
     .combolite_poll_us = 10000,
     .combolite_trace = false,
     .combolite_boot = 2,
+    .combolite_vga = false,
+    .combolite_blit = false,
+    .vga_hz = 60,
+    .vga_exact = false,
+    .vga_dump = "",
+    .vga_dump_every = 50,
     .max_frame = -1,
     .vsync = false,
 #if defined(__ANDROID__) || defined(__GODOT__)
@@ -81,6 +87,12 @@ void options(int argc, char ** argv)
         ("combolite-boot", po::value<std::string>(), "ComboLite rev5: boot setting rom|power|vvod (power: substitute loader at power-on, vvod: after BLK+VVOD too); default as saved in the settings file")
         ("combolite-sd", po::value<std::string>(), "ComboLite rev5: folder of the emulated SD card (*.edd, fdd/*.fdd) for the image lists of SETUP.COM (default $COMBOLITE_SD)")
         ("combolite-settings", po::value<std::string>(), "ComboLite rev5: board settings file (default $COMBOLITE_SETTINGS or the Godot user data folder of v06x)")
+        ("combolite-vga", "ComboLite rev5: VGA double buffer at port 3Fh (IN 3Fh = 5xh); without it IN 3Fh = FFh")
+        ("combolite-blit", "ComboLite rev5: with --combolite-vga, the ESP blitter too (IN 3Fh bit g); off by default")
+        ("vga-hz", po::value<int>(), "ComboLite rev5: VGA frame rate, Hz (default 60)")
+        ("vga-exact", "ComboLite rev5: VGA picture row by row as the board copies it (default: snapshot at OUT, writes while busy are counted)")
+        ("vga-dump", po::value<std::string>(), "ComboLite rev5: write the board's VGA picture (PPM 256x256) to this folder")
+        ("vga-dump-every", po::value<int>(), "ComboLite rev5: VGA picture every N Vector frames (default 50)")
         ("log", po::value<std::string>(), "fdc,audio,video print debug info from systems")
         ("autostart", "autostart based on RUS/LAT blinkage")
         ("max-frame", po::value<int>(), "run emulation for this many frames then exit")
@@ -206,6 +218,12 @@ void options(int argc, char ** argv)
             Options.combolite_sd = vm["combolite-sd"].as<std::string>();
         if (vm.count("combolite-settings"))
             Options.combolite_settings = vm["combolite-settings"].as<std::string>();
+        Options.combolite_vga = vm.count("combolite-vga") > 0;
+        Options.combolite_blit = vm.count("combolite-blit") > 0;
+        if (vm.count("vga-hz")) Options.vga_hz = vm["vga-hz"].as<int>();
+        Options.vga_exact = vm.count("vga-exact") > 0;
+        if (vm.count("vga-dump")) Options.vga_dump = vm["vga-dump"].as<std::string>();
+        if (vm.count("vga-dump-every")) Options.vga_dump_every = vm["vga-dump-every"].as<int>();
         if (vm.count("hdd")) {
             Options.hddfile = vm["hdd"].as<std::string>();
         }

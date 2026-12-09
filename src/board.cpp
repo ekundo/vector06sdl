@@ -8,6 +8,11 @@
 #include "sound.h"
 #include "tv.h"
 #include "cadence.h"
+#include "vga_dbuf.h"
+VgaDbuf g_vga;
+extern void (*g_kdwrite_hook)(uint32_t bigaddr);
+// блиттер ComboLite: записи процессора в квазидиск сбрасывают кэш картинок ESP по блокам 32 КБ
+static struct KdHook { KdHook() { g_kdwrite_hook = [](uint32_t a) { g_vga.kd_write(a); }; } } s_kdhook;
 #include "breakpoint.h"
 #include "board.h"
 #include "combolite/setuphost.h"
@@ -263,6 +268,7 @@ void Board::reset(Board::ResetMode mode)
     this->interrupt(false);
     last_opcode = 0;
     total_v_cycles = 0;
+    g_vga.reset();                                   // сброс машины выключает двойной буфер VGA
     i8080_init();
 }
 
@@ -420,6 +426,7 @@ void Board::single_step(bool update_screen)
 
     auto v_cycles = i8080_instruction(&this->last_opcode);
     total_v_cycles += v_cycles;
+    if (g_vga.present) g_vga.step(total_v_cycles, filler.get_raster_line(), io.ScrollStart(), io.Mode512());
     this->instr_time += v_cycles;
 
     int commit_time = -1, commit_time_pal = -1;

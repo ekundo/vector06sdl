@@ -180,6 +180,7 @@ for f in ['boot/boot.c',
         '../../src/utils_string.cpp',
         '../../src/scriptnik.cpp',
         '../../src/combolite/*.c',
+        '../../src/blit/*.c',
         '../../src/combolite/vendor/micromod/*.c'
         ]:
     sources += Glob(f)

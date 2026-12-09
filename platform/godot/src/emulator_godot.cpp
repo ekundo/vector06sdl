@@ -36,6 +36,9 @@ void Emulator::execute_frame()
 void Emulator::export_pixel_bytes(uint8_t * dst)
 {
     memcpy(dst, board.get_tv().pixels(), pixel_bytes_size());
+    // плата ComboLite rev5 с двойным буфером VGA (V06X_VGA=1): основное окно показывает кадр VGA платы
+    extern void vga_compose_godot(uint8_t * dst);
+    vga_compose_godot(dst);
 }
 
 void Emulator::export_audio_frame(float * dst, size_t framesize)

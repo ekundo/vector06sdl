@@ -19,6 +19,12 @@ struct _options
     int combolite_boot;         // ComboLite rev5 (по умолчанию 2): -1 -- из файла настроек, 0 ПЗУ, 1 подставной загрузчик при включении, 2 и после ВВОД
     std::string combolite_sd;   // ComboLite rev5: папка «карты» (.edd, подпапка fdd) для списков образов настройки
     std::string combolite_settings; // ComboLite rev5: файл настроек платы (по умолчанию $COMBOLITE_SETTINGS или рядом с v06x.settings)
+    bool combolite_vga;         // ComboLite rev5: двойной буфер VGA, порт 3Fh (vga_dbuf.h)
+    bool combolite_blit;        // ComboLite rev5: и блиттер ESP (разряд g), по умолчанию нет
+    int vga_hz;                 // кадры VGA платы, Гц
+    bool vga_exact;             // картинка VGA по строкам, как у платы
+    std::string vga_dump;       // каталог: кадры VGA платы (PPM) раз в vga_dump_every кадров машины
+    int vga_dump_every;
     int max_frame;
     bool vsync;
     bool novideo;
