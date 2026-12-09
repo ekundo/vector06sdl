@@ -59,6 +59,8 @@ __attribute__((weak)) int rev5_num_set(int id, int v) { (void)id; (void)v; retur
 __attribute__((weak)) int rev5_str_get(int id, char *out, int max) { (void)id; (void)out; (void)max; return -1; }
 __attribute__((weak)) int rev5_str_set(int id, const char *name, int len) { (void)id; (void)name; (void)len; return -1; }
 __attribute__((weak)) int rev5_file_count(int kind) { (void)kind; return -1; }
+__attribute__((weak)) void rev5_file_rescan(int kind) { (void)kind; }
+__attribute__((weak)) int rev5_wifi_apply(void) { return -1; }
 __attribute__((weak)) int rev5_file_name(int kind, int i, char *out, int max)
 { (void)kind; (void)i; (void)out; (void)max; return -1; }
 /* Вход в настройку платы по АР2 (hdd_esp.c): сохранить квазидиск и поставить в него
@@ -418,7 +420,8 @@ static void handle(void)
         int cnt, n;
 
         if (!rev5_present()) { reply(VS_OP, 0, 0); return; }
-        if (len != 2 || data[0] > 1) { reply(VS_LEN, 0, 0); return; }
+        if (len != 2 || data[0] > 2) { reply(VS_LEN, 0, 0); return; }
+        if (data[0] == 2 && data[1] == 0) rev5_file_rescan(2);     /* сети: обзор эфира -- раз за список */
         cnt = rev5_file_count(data[0]);
         r[0] = (uint8_t)(cnt > 255 ? 255 : cnt);
         n = rev5_file_name(data[0], data[1], nm, (int)sizeof nm - 2);
@@ -439,6 +442,11 @@ static void handle(void)
         reply(VS_OK, &r, 1);
         return;
     }
+    case VOP_WIFI:
+        if (!rev5_present()) { reply(VS_OP, 0, 0); return; }
+        if (len) { reply(VS_LEN, 0, 0); return; }
+        reply(rev5_wifi_apply() == 0 ? VS_OK : VS_VALUE, 0, 0);
+        return;
     case VOP_SETUPX:
         if (len) { reply(VS_LEN, 0, 0); return; }
         reply(VS_OK, 0, 0);

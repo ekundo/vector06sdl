@@ -53,7 +53,7 @@ int board_settings_valid(const board_settings_t *s)
         if (s->keymap[i] >= BD_COUNT && s->keymap[i] != BD_NONE) return 0;
     return !(s->dev_off & ~DEV_MASK) && s->fdc_rdy <= 2 && s->fdc_pc <= 0x1F
         && s->vga60 <= 2 && s->vi53_off <= 1 && s->boot <= BOOT_VVOD
-        && s->fdd_cable <= 2 && s->autostart <= 1 && s->cpy_off <= 1 && s->mouse_left <= 1
+        && s->fdd_cable <= 3 && s->autostart <= 1 && s->cpy_off <= 1 && s->mouse_left <= 1
         && (s->vol[0] | s->vol[1] | s->vol[2] | s->vol[3] | s->vol[4] | s->vol[5] | s->vol[6] | s->vol[7]) <= 15
         && boot_order_ok(s->boot_order);
 }
