@@ -24,7 +24,7 @@ _options Options =
     .combolite = false,
     .combolite_poll_us = 10000,
     .combolite_trace = false,
-    .combolite_boot = -1,
+    .combolite_boot = 2,
     .max_frame = -1,
     .vsync = false,
 #if defined(__ANDROID__) || defined(__GODOT__)

@@ -16,7 +16,7 @@ struct _options
     int combolite_poll_us;      // период опроса канала ESP, мкс; 0 -- на каждом обращении
     bool combolite_trace;       // раз в кадр: сколько байт ESP отдала «Вектору»
     std::string combolite_music; // ComboLite: папка дорожек проигрывателя PCM (порт 3Ch)
-    int combolite_boot;         // ComboLite rev5: -1 -- из файла настроек, 0 ПЗУ, 1 подставной загрузчик при включении, 2 и после ВВОД
+    int combolite_boot;         // ComboLite rev5 (по умолчанию 2): -1 -- из файла настроек, 0 ПЗУ, 1 подставной загрузчик при включении, 2 и после ВВОД
     std::string combolite_sd;   // ComboLite rev5: папка «карты» (.edd, подпапка fdd) для списков образов настройки
     std::string combolite_settings; // ComboLite rev5: файл настроек платы (по умолчанию $COMBOLITE_SETTINGS или рядом с v06x.settings)
     int max_frame;
