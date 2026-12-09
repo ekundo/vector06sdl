@@ -1,4 +1,4 @@
-/* Wi-Fi модем: AT-команды и telnet. Описание -- modem.h. */
+/* Wi-Fi модем: AT-команды и telnet. Описание — modem.h. */
 
 #include "modem.h"
 #include "bbslist.h"
@@ -12,19 +12,19 @@
 
 #define DIAL_TIMEOUT_MS   20000u
 #define RING_MS           2000u        /* RING раз в две секунды, как у Hayes */
-#define RING_GIVEUP_MS    30000u       /* не ответили за полминуты -- звонок сброшен */
+#define RING_GIVEUP_MS    30000u       /* не ответили за полминуты — звонок сброшен */
 #define LISTEN_RETRY_MS   5000u
 #define GUARD_MS          1000u        /* тишина вокруг +++ */
 
 /* ---------------------------------------------------------- трубы */
-/* Каждая труба -- кольцо с одним писателем и одним читателем: на плате
- * modem_put и modem_get зовёт задача канала, а modem_poll -- задача модема.
- * Индексы растут без конца, размер -- степень двойки. */
-#define RING 4096                       /* справка и список BBS -- больше 1 КБ разом */
-/* Память кольца -- из кучи при первой записи в него (17.11.2026): статикой две
+/* Каждая труба — кольцо с одним писателем и одним читателем: на плате
+ * modem_put и modem_get зовёт задача канала, а modem_poll — задача модема.
+ * Индексы растут без конца, размер — степень двойки. */
+#define RING 4096                       /* справка и список BBS — больше 1 КБ разом */
+/* Память кольца — из кучи при первой записи в него (17.11.2026): статикой две
  * трубы держали 8 КБ внутренней памяти и у платы, где модемом не пользуются
- * (на rev4 её не хватало проигрывателю PCM). Заводит писатель -- он у кольца
- * один; читатель видит указатель после барьера. Кучи нет -- байт теряется. */
+ * (на rev4 её не хватало проигрывателю PCM). Заводит писатель — он у кольца
+ * один; читатель видит указатель после барьера. Кучи нет — байт теряется. */
 typedef struct {
     uint8_t *volatile b;
     volatile uint32_t w, r;
@@ -87,8 +87,8 @@ static int      line_n;
 static int      cmd_esc;                /* ESC-последовательность в строке команды: мимо */
 static char     last_cmd[80];           /* для A/ */
 static char     last_dial[80];          /* для ATDL */
-/* Вид соединения -- по первому байту от сервера: telnet начинает с IAC, IRC и
- * прочий сырой TCP -- с текста. Сервер молчит CONN_WAIT_MS -- сырой: IRC ждёт
+/* Вид соединения — по первому байту от сервера: telnet начинает с IAC, IRC и
+ * прочий сырой TCP — с текста. Сервер молчит CONN_WAIT_MS — сырой: IRC ждёт
  * NICK и USER, telnet-BBS торгуется сразу. Пока вид не ясен, байты от машины
  * ждут: telnet и сырой TCP шлют их по-разному (IAC IAC, CR NUL). */
 #define CONN_WAIT_MS 1000u
@@ -101,19 +101,19 @@ static uint32_t last_in_ms;             /* последний байт от ма
 static int      plus_n;
 static uint32_t plus_ms;
 
-/* Мост «Gopher поверх HTTPS»: соединение без сокета, байты -- из fetch.h. */
-static int      gopher;                 /* 0 -- нет, 1 -- копим строку выбора, 2 -- качаем */
+/* Мост «Gopher поверх HTTPS»: соединение без сокета, байты — из fetch.h. */
+static int      gopher;                 /* 0 — нет, 1 — копим строку выбора, 2 — качаем */
 static char     g_host[64];
 static char     g_sel[256];
 static int      g_sel_n;
 static int      g_gem;                  /* мост Gemini (порт 1965), а не Gopher */
 
-/* TLS-туннель (порт 443): соединение без сокета, байты -- через fetch.h. */
-static int      tls_on;                 /* 0 -- нет, 1 -- соединяемся, 2 -- на линии */
+/* TLS-туннель (порт 443): соединение без сокета, байты — через fetch.h. */
+static int      tls_on;                 /* 0 — нет, 1 — соединяемся, 2 — на линии */
 
-/* Входящие (doc/MODEM.md): слушаем порт AT$SP, звонок -- RING раз в две
- * секунды, ATA отвечает, ATS0=n -- ответить самим на n-м звонке. По умолчанию
- * порт закрыт: иначе «Вектор» виден всей сети. Занята линия -- входящему
+/* Входящие (doc/MODEM.md): слушаем порт AT$SP, звонок — RING раз в две
+ * секунды, ATA отвечает, ATS0=n — ответить самим на n-м звонке. По умолчанию
+ * порт закрыт: иначе «Вектор» виден всей сети. Занята линия — входящему
  * отказ. */
 static unsigned listen_port;
 static int      lsock = -1;
@@ -121,7 +121,7 @@ static uint32_t lsock_try_ms;
 static int      rsock = -1;             /* звонит, ещё не ответили */
 static int      ring_n;
 static uint32_t ring_ms, ring_start_ms;
-static int      s0;                     /* ATS0: на каком звонке отвечать, 0 -- не самим */
+static int      s0;                     /* ATS0: на каком звонке отвечать, 0 — не самим */
 
 static int line_up(void) { return sock >= 0 || gopher || tls_on; }
 
@@ -176,7 +176,7 @@ void modem_init(void)
 #define O_NAWS   31
 
 static uint8_t us_on[32], him_on[32];    /* по разряду на опцию */
-static int echo_esc;                    /* местное эхо: 0 -- текст, 1 -- после ESC, 2 -- внутри ESC [ */
+static int echo_esc;                    /* местное эхо: 0 — текст, 1 — после ESC, 2 — внутри ESC [ */
 static int  bit(const uint8_t *m, int o) { return (m[o >> 3] >> (o & 7)) & 1; }
 static void setb(uint8_t *m, int o, int v)
 {
@@ -211,7 +211,7 @@ static void send_ttype(void)
     net_raw(T_IAC); net_raw(T_SE);
 }
 
-/* BINARY -- в обе стороны: без него сервер может портить CR в файлах (XMODEM). */
+/* BINARY — в обе стороны: без него сервер может портить CR в файлах (XMODEM). */
 static int we_can(int o)  { return o == O_SGA || o == O_TTYPE || o == O_NAWS || o == O_BINARY; }
 static int he_may(int o)  { return o == O_ECHO || o == O_SGA || o == O_BINARY; }
 
@@ -271,7 +271,7 @@ static void tn_in(uint8_t b)
         break;
     case TS_CR:
         ts = TS_DATA;
-        if (b == 0 && !bit(him_on, O_BINARY)) break;     /* в BINARY NUL после CR -- данные */
+        if (b == 0 && !bit(him_on, O_BINARY)) break;     /* в BINARY NUL после CR — данные */
         tn_in(b);
         break;
     case TS_IAC:
@@ -294,7 +294,7 @@ static void tn_in(uint8_t b)
         if (b == T_SE) {
             if (sb_send) send_ttype();
             ts = TS_DATA;
-        } else ts = TS_SB;            /* IAC IAC внутри SB -- данные */
+        } else ts = TS_SB;            /* IAC IAC внутри SB — данные */
         break;
     }
 }
@@ -309,9 +309,9 @@ static void binary(void)
 }
 
 /* Местное эхо, как у telnet-клиента: пока сервер не обещал эхо (WILL ECHO),
- * набранное машине показывает сам модем -- иначе на MUD вроде bylins.su,
+ * набранное машине показывает сам модем — иначе на MUD вроде bylins.su,
  * которые эха не шлют, не видно, что набираешь. Сервер включил своё (перед
- * паролем, чтобы его скрыть) -- модем молчит. ВК -- переводом строки, ЗБ --
+ * паролем, чтобы его скрыть) — модем молчит. ВК — переводом строки, ЗБ —
  * стиранием знака; последовательности ESC (стрелки, F1-F5) не показываются. */
 static void local_echo(uint8_t b)
 {
@@ -339,11 +339,11 @@ static void tn_out(uint8_t b)
 /* ---------------------------------------------------------- мост Gopher
  * GitHub Pages отдаёт только HTTPS, а GOPHER.COM ходит сырым TCP на порт 70.
  * Набор хоста *.github.io на порт 70 соединяет не с сетью, а с мостом:
- * CONNECT сразу, строка выбора -- до CR или LF (запрос поиска после ТАБ --
- * мимо: там статика), файл -- https://хост/путь (пустой путь или с «/» на
- * конце -- index.gph), его байты -- как ответ сервера Gopher, конец --
- * NO CARRIER, как при закрытии TCP. Не вышло -- меню из одной строки-ошибки.
- * Скачивание -- fetch.h: на плате esp_http_client, на маке curl. */
+ * CONNECT сразу, строка выбора — до CR или LF (запрос поиска после ТАБ —
+ * мимо: там статика), файл — https://хост/путь (пустой путь или с «/» на
+ * конце — index.gph), его байты — как ответ сервера Gopher, конец —
+ * NO CARRIER, как при закрытии TCP. Не вышло — меню из одной строки-ошибки.
+ * Скачивание — fetch.h: на плате esp_http_client, на маке curl. */
 static int gopher_host(const char *host, const char *port)
 {
     static const char tail[] = ".github.io";
@@ -361,7 +361,7 @@ static void gopher_end(const char *error)
 }
 
 /* Строка выбора пришла: путь -> адрес. В адресе остаются только буквы, цифры
- * и -._~/%, прочее -- процентами: так он годится и в оболочку (curl). */
+ * и -._~/%, прочее — процентами: так он годится и в оболочку (curl). */
 static void gopher_start(void)
 {
     static const char hex[] = "0123456789ABCDEF";
@@ -392,7 +392,7 @@ static void gopher_char(uint8_t b)
     if (g_sel_n < (int)sizeof g_sel - 1) g_sel[g_sel_n++] = (char)b;
 }
 
-/* Скачанное -- машине, сколько влезет. */
+/* Скачанное — машине, сколько влезет. */
 static void gopher_pump(void)
 {
     uint8_t buf[256];
@@ -407,21 +407,21 @@ static void gopher_pump(void)
 }
 
 /* ---------------------------------------------------------- мост Gemini
- * Gemini (geminiprotocol.net) -- TLS на порт 1965, запрос -- адрес строкой,
- * ответ -- строка состояния «NN мета» и тело. GOPHER.COM говорит по-гоферски,
+ * Gemini (geminiprotocol.net) — TLS на порт 1965, запрос — адрес строкой,
+ * ответ — строка состояния «NN мета» и тело. GOPHER.COM говорит по-гоферски,
  * поэтому набор любого хоста на порт 1965 соединяет с мостом, а он переводит
- * страницу Gemini (text/gemini) в меню Gopher: текст -- строки «i», ссылки --
- * пункты, просьба ввести строку (состояние 1x) -- пункт поиска «7». Абзацы
- * переносятся по словам на GEM_W колонок: в меню GOPHER.COM строка меню --
+ * страницу Gemini (text/gemini) в меню Gopher: текст — строки «i», ссылки —
+ * пункты, просьба ввести строку (состояние 1x) — пункт поиска «7». Абзацы
+ * переносятся по словам на GEM_W колонок: в меню GOPHER.COM строка меню —
  * одна строка экрана, и 8 колонок слева заняты номером и меткой пункта.
  *
- * Строка выбора -- путь (адрес -- gemini://хост/путь) или целый адрес
- * gemini://..., когда порт не 1965; после ТАБ -- запрос поиска, он заменяет
- * «?...» адреса. Впереди «!» -- отдать тело как есть (файлы и текст для
- * пунктов TXT), «+» -- принять новый сертификат капсулы. За перенаправлениями
+ * Строка выбора — путь (адрес — gemini://хост/путь) или целый адрес
+ * gemini://..., когда порт не 1965; после ТАБ — запрос поиска, он заменяет
+ * «?...» адреса. Впереди «!» — отдать тело как есть (файлы и текст для
+ * пунктов TXT), «+» — принять новый сертификат капсулы. За перенаправлениями
  * (3x) мост идёт сам. */
 #define GEM_W     72
-#define GEM_LINE  1024                  /* строка страницы длиннее -- обрезается */
+#define GEM_LINE  1024                  /* строка страницы длиннее — обрезается */
 #define GEM_URL   1024                  /* адрес Gemini не длиннее (спецификация) */
 #define GEM_ROOM  1600                  /* место в трубе под строку меню со всеми переносами */
 #define GEM_HOPS  5
@@ -429,19 +429,19 @@ static void gopher_pump(void)
 #define HOST_MAX  47                    /* хост у GOPHER.COM (HOSTMAX без нуля) */
 
 enum { GS_HEAD, GS_PAGE, GS_TEXT, GS_RAW, GS_STOP, GS_REDIR };
-static char    gm_url[GEM_URL + 1];     /* адрес страницы: от него -- ссылки */
+static char    gm_url[GEM_URL + 1];     /* адрес страницы: от него — ссылки */
 static int     gm_raw, gm_hops, gm_st, gm_pre;
 static char    gm_ln[GEM_LINE + 1];     /* строка ответа */
 static int     gm_n;
 static uint8_t gm_buf[256];
 static int     gm_bn, gm_bi;
 
-/* Рабочие строки Gemini -- одним куском из кучи при первом обращении к
+/* Рабочие строки Gemini — одним куском из кучи при первом обращении к
  * капсуле, а не шестью статическими по 1 КБ (17.11.2026, как трубы выше, rev4
  * 8ca10fd): у платы, где Gemini не открывали, они держали 6 КБ внутренней
  * памяти. Разом нужны только url и safe (ссылка) и in и rest (точки в пути,
- * gem_dots внутри gem_join); прочие -- по очереди, в одной задаче модема.
- * Кучи нет -- ссылка пропускается, переход отказывает, как занятый мост. */
+ * gem_dots внутри gem_join); прочие — по очереди, в одной задаче модема.
+ * Кучи нет — ссылка пропускается, переход отказывает, как занятый мост. */
 static struct {
     char url[GEM_URL + 1], safe[GEM_URL + 1], in[GEM_URL + 1], rest[GEM_URL + 1];
 } *gw;
@@ -466,7 +466,7 @@ static void put_n(const char *s, int n)
     while (n-- > 0) ring_put(&to_vec, (uint8_t)*s++);
 }
 
-/* gemini://хост[:порт]/путь -> хост и порт; path -- путь с запросом. */
+/* gemini://хост[:порт]/путь -> хост и порт; path — путь с запросом. */
 static int gem_split(const char *url, char *host, size_t hmax, int *port, const char **path)
 {
     const char *h, *e, *c;
@@ -486,9 +486,9 @@ static int gem_split(const char *url, char *host, size_t hmax, int *port, const 
     return 0;
 }
 
-/* Адрес -- в запрос: без «#...», прочее, кроме букв, цифр и знаков адреса,
- * -- процентами (UTF-8 тоже). Кавычек и пробелов не остаётся: адрес идёт и в
- * командную строку (fetch_curl.c). Пустой путь -- «/». */
+/* Адрес — в запрос: без «#...», прочее, кроме букв, цифр и знаков адреса,
+ * — процентами (UTF-8 тоже). Кавычек и пробелов не остаётся: адрес идёт и в
+ * командную строку (fetch_curl.c). Пустой путь — «/». */
 static void gem_safe(const char *in, char *out, size_t max)
 {
     static const char hex[] = "0123456789ABCDEF";
@@ -506,8 +506,8 @@ static void gem_safe(const char *in, char *out, size_t max)
     out[n] = 0;
 }
 
-/* Убрать «.» и «..» из пути (RFC 3986, 5.2.4). Буферы -- не на стеке:
- * модем один, а стек его задачи -- 8 КБ. */
+/* Убрать «.» и «..» из пути (RFC 3986, 5.2.4). Буферы — не на стеке:
+ * модем один, а стек его задачи — 8 КБ. */
 static void gem_dots(char *url)
 {
     char *in, *rest;
@@ -530,7 +530,7 @@ static void gem_dots(char *url)
         else if (!strcmp(i, "/.")) i[1] = 0;
         else if (!strncmp(i, "/../", 4) || !strcmp(i, "/..")) {
             if (i[3]) i += 3; else i[1] = 0;
-            while (o > p && *--o != '/') ;      /* последний кусок -- прочь вместе с «/» */
+            while (o > p && *--o != '/') ;      /* последний кусок — прочь вместе с «/» */
         } else {
             do *o++ = *i++; while (*i && *i != '/');
         }
@@ -565,7 +565,7 @@ static void gem_join(const char *base, const char *ref, char *out, size_t max)
     gem_dots(out);
 }
 
-/* Вид пункта по расширению: файлы -- на диск, текст -- как есть, прочее --
+/* Вид пункта по расширению: файлы — на диск, текст — как есть, прочее —
  * страница. */
 static char gem_kind(const char *path)
 {
@@ -590,9 +590,9 @@ static char gem_kind(const char *path)
     return '1';
 }
 
-/* Текст s (n байт UTF-8) -- строками меню по GEM_W колонок, по словам.
- * Первая -- вида type с приставкой pre1 и хвостом tail (ТАБ, путь, хост,
- * порт у пункта), остальные -- «i» с pre2. */
+/* Текст s (n байт UTF-8) — строками меню по GEM_W колонок, по словам.
+ * Первая — вида type с приставкой pre1 и хвостом tail (ТАБ, путь, хост,
+ * порт у пункта), остальные — «i» с pre2. */
 static void gem_wrap(char type, const char *pre1, const char *pre2, const char *s, int n, const char *tail)
 {
     const char *pre = pre1;
@@ -670,7 +670,7 @@ static void gem_link(char *s)
             }
         }
     } else if (!strncasecmp(url, "gopher://", 9)) {
-        /* gopher://хост[:порт][/вид[путь]], путь -- без процентов */
+        /* gopher://хост[:порт][/вид[путь]], путь — без процентов */
         char *h = url + 9, *e = h + strcspn(h, "/:"), *p;
         size_t n = 0;
         port = 70;
@@ -702,7 +702,7 @@ static void gem_line(void)
     char *s = gm_ln;
     int n = gm_n;
 
-    if (n == GEM_LINE) {                /* обрезана: недописанный знак UTF-8 -- прочь */
+    if (n == GEM_LINE) {                /* обрезана: недописанный знак UTF-8 — прочь */
         int k = n;
         while (k > 0 && ((uint8_t)s[k - 1] & 0xC0) == 0x80) k--;
         if (k > 0 && ((uint8_t)s[k - 1] & 0xC0) == 0xC0) n = k - 1;
@@ -710,7 +710,7 @@ static void gem_line(void)
     s[n] = 0;
     if (gm_st == GS_TEXT) { gem_wrap('i', "", "", s, n, 0); return; }
     if (!strncmp(s, "```", 3)) { gm_pre = !gm_pre; return; }
-    if (gm_pre) {                                               /* как есть, лишнее справа -- прочь */
+    if (gm_pre) {                                               /* как есть, лишнее справа — прочь */
         int i = 0, cols = 0;
         while (i < n && cols < GEM_W) { i++; while (i < n && ((uint8_t)s[i] & 0xC0) == 0x80) i++; cols++; }
         say("i"); put_n(s, i); say("\r\n");
@@ -752,7 +752,7 @@ static void gem_head(char *h)
         }
         return;
     case '3':
-        snprintf(gm_ln + GEM_LINE / 2, GEM_LINE / 2, "%s", meta);      /* куда -- до перехода */
+        snprintf(gm_ln + GEM_LINE / 2, GEM_LINE / 2, "%s", meta);      /* куда — до перехода */
         gm_st = GS_REDIR;
         return;
     case '6':
@@ -799,7 +799,7 @@ static void gem_start(void)
     char *s = g_sel, *q;
     int trust = 0;
 
-    if (!gem_work()) {                  /* нет кучи -- как отказ моста (gem_go) */
+    if (!gem_work()) {                  /* нет кучи — как отказ моста (gem_go) */
         gm_st = GS_HEAD;
         gm_n = gm_pre = gm_bn = gm_bi = 0;
         gopher = 2;
@@ -820,7 +820,7 @@ static void gem_start(void)
     if (q) *q++ = 0;
     if (!strncasecmp(s, "gemini://", 9)) snprintf(url, GEM_URL + 1, "%s", s);
     else snprintf(url, GEM_URL + 1, "gemini://%s%s%s", g_host, *s == '/' ? "" : "/", s);
-    if (q) {                            /* запрос -- процентами весь */
+    if (q) {                            /* запрос — процентами весь */
         static const char hex[] = "0123456789ABCDEF";
         size_t n = strcspn(url, "?");
         url[n++] = '?';
@@ -870,8 +870,8 @@ static void gem_redirect(void)
     if (gm_st == GS_STOP) gem_end();
 }
 
-/* Ответ капсулы -- машине: в меню, пока в трубе есть место под строку
- * меню со всеми переносами, как есть -- сколько влезет. */
+/* Ответ капсулы — машине: в меню, пока в трубе есть место под строку
+ * меню со всеми переносами, как есть — сколько влезет. */
 static void gem_pump(void)
 {
     for (;;) {
@@ -899,9 +899,9 @@ static void gem_pump(void)
 }
 
 /* ---------------------------------------------------------- TLS-туннель
- * Набор на порт 443 -- TLS к этому хосту, CONNECT -- когда соединились.
- * Дальше байты как у сырого TCP: от машины -- через net_out, к машине -- сколько
- * влезет. Сервер закрыл -- NO CARRIER. */
+ * Набор на порт 443 — TLS к этому хосту, CONNECT — когда соединились.
+ * Дальше байты как у сырого TCP: от машины — через net_out, к машине — сколько
+ * влезет. Сервер закрыл — NO CARRIER. */
 static void tls_pump(uint32_t now_ms)
 {
     uint8_t buf[256];
@@ -951,7 +951,7 @@ static void dial(const char *arg, uint32_t now_ms)
         if (!*arg || strlen(arg) >= sizeof host) { result("ERROR"); return; }
         strcpy(host, arg);
     }
-    if (gopher_host(host, port) || !strcmp(port, "1965")) {    /* мост: сеть -- за fetch.h */
+    if (gopher_host(host, port) || !strcmp(port, "1965")) {    /* мост: сеть — за fetch.h */
         g_gem = !strcmp(port, "1965");
         snprintf(g_host, sizeof g_host, "%s", host);
         g_sel_n = 0;
@@ -963,7 +963,7 @@ static void dial(const char *arg, uint32_t now_ms)
         result("CONNECT");
         return;
     }
-    if (!strcmp(port, "443")) {         /* TLS-туннель: шифрование -- за fetch.h */
+    if (!strcmp(port, "443")) {         /* TLS-туннель: шифрование — за fetch.h */
         if (tls_open(host, 443) != 0) { result("NO ANSWER"); return; }
         tls_on = 1;
         tn_reset();
@@ -991,7 +991,7 @@ static void dial(const char *arg, uint32_t now_ms)
 /* ---------------------------------------------------------- справка и BBS */
 static const char help[] =
     "\r\nAT commands (the line ends with Return):\r\n"
-    "  ATDT host[:port]   dial, port 23 by default; 443 -- over TLS, 1965 --\r\n"
+    "  ATDT host[:port]   dial, port 23 by default; 443 - over TLS, 1965 --\r\n"
     "                     Gemini as Gopher\r\n"
     "  ATBBS [word]       BBS list from the Telnet BBS Guide: search by name,\r\n"
     "                     address, software or place\r\n"
@@ -999,7 +999,7 @@ static const char help[] =
     "  ATDL               dial the last address again\r\n"
     "  +++                back to commands, the line stays (1 s pause around)\r\n"
     "  ATO                back to the line       ATH   hang up\r\n"
-    "  AT$SP=port         listen for calls on this TCP port (0 -- off)\r\n"
+    "  AT$SP=port         listen for calls on this TCP port (0 - off)\r\n"
     "  ATA                answer a call (RING)   ATS0=n answer by itself on ring n\r\n"
     "  ATE0, ATE1         echo off, on           ATI   modem info\r\n"
     "  ATZ                reset                  A/    repeat the last command\r\n"
@@ -1029,7 +1029,7 @@ static void cmd_bbs(const char *word, uint32_t now_ms)
     n = bbs_fetch(now_ms);
     if (n < 0) { say("\r\nNo list: "); say(bbs_error()); result("ERROR"); return; }
     if (!*word) {
-        snprintf(buf, sizeof buf, "\r\n%d BBS, issue %s. ATBBS word -- search, ATDS n -- dial.", n, bbs_issue());
+        snprintf(buf, sizeof buf, "\r\n%d BBS, issue %s. ATBBS word - search, ATDS n - dial.", n, bbs_issue());
         say(buf);
         result("OK");
         return;
@@ -1069,7 +1069,7 @@ static void answer(uint32_t now_ms)
     result("CONNECT");
 }
 
-/* Число после '=' или '?' (показать). -1 -- ни того, ни другого. */
+/* Число после '=' или '?' (показать). -1 — ни того, ни другого. */
 static int reg_arg(char **pp, unsigned *v)
 {
     char *p = *pp;
@@ -1105,7 +1105,7 @@ static void command(uint32_t now_ms)
                   char b[16];
                   if (k < 0) { result("ERROR"); return; }
                   if (k == 1) { snprintf(b, sizeof b, "\r\n%03u", r == 0 ? (unsigned)s0 : 0u); say(b); break; }
-                  if (r == 0) s0 = v > 255 ? 255 : (int)v;     /* прочие регистры -- молча */
+                  if (r == 0) s0 = v > 255 ? 255 : (int)v;     /* прочие регистры — молча */
                   break;
                   }
         case '$': if (strncasecmp(p, "SP", 2)) { result("ERROR"); return; }
@@ -1125,7 +1125,7 @@ static void command(uint32_t now_ms)
                   say("\r\n" MODEM_NAME); break;
         case 'O': if (!line_up()) { result("NO CARRIER"); return; }
                   online_cmd = 0; mode = M_ONLINE; result("CONNECT"); return;
-        case 'D': if (line_up()) { hang_up(); say("\r\nHung up the old line"); }   /* новый набор -- старое прочь */
+        case 'D': if (line_up()) { hang_up(); say("\r\nHung up the old line"); }   /* новый набор — старое прочь */
                   if (*p == 'S' || *p == 's') { cmd_dial_stored(p + 1, now_ms); return; }
                   if (*p == 'L' || *p == 'l') {
                       if (!last_dial[0]) { result("ERROR"); return; }
@@ -1143,8 +1143,8 @@ static void command(uint32_t now_ms)
     result("OK");
 }
 
-/* Знак строки команды. Эхо, если ATE1; ЗБ стирает; A/ -- повторить прошлую
- * команду, как у Hayes. ESC-последовательности (стрелки терминала) -- мимо. */
+/* Знак строки команды. Эхо, если ATE1; ЗБ стирает; A/ — повторить прошлую
+ * команду, как у Hayes. ESC-последовательности (стрелки терминала) — мимо. */
 static void cmd_char(uint8_t b, uint32_t now_ms)
 {
     if (cmd_esc == 1) { cmd_esc = (b == '[' || b == 'O') ? 2 : 0; return; }
@@ -1191,9 +1191,9 @@ void modem_poll(uint32_t now_ms)
     uint8_t b, buf[256];
     int n;
 
-    /* вид соединения: сервер молчит -- сырой TCP */
+    /* вид соединения: сервер молчит — сырой TCP */
     if (sock >= 0 && mode != M_DIAL && conn == C_UNKNOWN && now_ms - conn_ms >= CONN_WAIT_MS) conn = C_RAW;
-    /* от машины; в соединении -- когда ясен его вид */
+    /* от машины; в соединении — когда ясен его вид */
     while ((mode != M_ONLINE || (conn != C_UNKNOWN && net_out_n < (int)sizeof net_out - 4))
            && ring_get(&from_vec, &b)) {
         if (mode == M_ONLINE) online_char(b, now_ms);

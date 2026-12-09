@@ -1,4 +1,4 @@
-/* Канал «Вектор» <-> ESP: модем или кадры настроек. Протокол -- vchan.h. */
+/* Канал «Вектор» <-> ESP: модем или кадры настроек. Протокол — vchan.h. */
 
 #include "vchan.h"
 #include "board.h"
@@ -24,7 +24,7 @@ static int     tx_head, tx_len;
 
 /* Режим канала: модем, пока сразу после очистки не пришла строка VCHAN_CL. */
 static const char cl_word[] = VCHAN_CL;
-static int      frames;                 /* 1 -- кадры настроек */
+static int      frames;                 /* 1 — кадры настроек */
 static int      fresh = 1;              /* очистка была, VCHAN_CL ещё может прийти */
 static int      held;                   /* сколько знаков VCHAN_CL уже совпало */
 
@@ -53,7 +53,7 @@ static void reply(uint8_t status, const uint8_t *body, int n)
 /* Настройка rev5 с «Вектора» (hdd_esp.c, doc/SETUP.md). Слабые заглушки, как
  * card_root в http.c: линкер мака неразрешённую слабую ссылку не пропускает.
  * Без hdd_esp.c (rev2, мак) числа дают -1, и поля rev5 отвечают VS_FIELD, а
- * запросы STRGET, STRSET и FILE -- VS_OP. */
+ * запросы STRGET, STRSET и FILE — VS_OP. */
 __attribute__((weak)) int rev5_num_get(int id) { (void)id; return -1; }
 __attribute__((weak)) int rev5_num_set(int id, int v) { (void)id; (void)v; return -1; }
 __attribute__((weak)) int rev5_str_get(int id, char *out, int max) { (void)id; (void)out; (void)max; return -1; }
@@ -69,7 +69,7 @@ __attribute__((weak)) int rev5_file_name(int kind, int i, char *out, int max)
 __attribute__((weak)) void setup_enter(void) {}
 /* Выход из настройки (запрос SETUPX): вернуть квазидиск и перезагрузить машину. */
 __attribute__((weak)) void setup_leave(void) {}
-/* Машина грузится без АР2 (BOOTQ, k = 0), а образ настройки еще в квазидиске --
+/* Машина грузится без АР2 (BOOTQ, k = 0), а образ настройки еще в квазидиске —
  * прошлая настройка не дошла до выхода: вернуть квазидиск, машину не трогать. */
 __attribute__((weak)) void setup_abort(void) {}
 static int rev5_present(void) { return rev5_num_get(0) >= 0; }
@@ -88,7 +88,7 @@ static void fields(const board_settings_t *s, uint8_t f[VF_COUNT])
     f[VF_CPY_OFF]   = s->cpy_off;
     f[VF_MOUSE_LEFT] = s->mouse_left;
     for (i = 0; i < 8; i++) f[VF_VOL0 + i] = s->vol[i];
-    for (i = 0; i < 5; i++) {
+    for (i = 0; i < 6; i++) {
         int v = rev5_num_get(i);
         f[VF_KD_VVOD + i] = (uint8_t)(v < 0 ? 0 : v);
     }
@@ -105,7 +105,7 @@ static int rev5_num_ok(int field, int v)
 static const char *const fnames[VF_COUNT] = {
     "DEV_OFF", "FDC_RDY", "FDC_PC", "VGA60", "VI53_OFF", "BOOT", "FDD_CABLE", "AUTOSTART",
     "CPY_OFF", "MOUSE_LEFT", "VOL0", "VOL1", "VOL2", "VOL3", "VOL4", "VOL5", "VOL6", "VOL7",
-    "KD_VVOD", "KD_SAVE", "VFD_LETTER", "DAV_ON", "MOUSE_OFF"
+    "KD_VVOD", "KD_SAVE", "VFD_LETTER", "DAV_ON", "MOUSE_OFF", "LANG"
 };
 
 static void set_field(board_settings_t *s, int id, uint8_t v)
@@ -128,8 +128,8 @@ static void set_field(board_settings_t *s, int id, uint8_t v)
 /* ---------------------------------------------------------------- дорожки */
 /* Дорожки и папки проигрывателя (запросы TRACKS, TNAME, DIR, ENAME, PLAY,
  * MODE, NOW; MP3.COM). Списки даёт pcm4.c; на плате без проигрывателя
- * (rev2) его нет -- запросы получают VS_OP, как от старой прошивки. Имена
- * -- в CP866 подряд в куче, пока канал в кадрах: очистка (выход MP3.COM)
+ * (rev2) его нет — запросы получают VS_OP, как от старой прошивки. Имена
+ * — в CP866 подряд в куче, пока канал в кадрах: очистка (выход MP3.COM)
  * их освобождает. */
 extern int pcm4_tracks(void (*fn)(void *ctx, const char *name), void *ctx) __attribute__((weak));
 extern int pcm4_now(int *vol) __attribute__((weak));
@@ -142,11 +142,11 @@ extern int pcm4_playing(int *here, unsigned *chg, int *mode, int *seq, int *vol,
 
 #define TN_MAX (127 + 64)               /* дорожки и подпапки (music.h) */
 #define TN_NONE 0xFFFF                  /* имени нет: не хватило памяти */
-#define UPATH 200                       /* путь от music, как его даёт pcm4.c (MUSIC_PATH + имя -- обрезано) */
+#define UPATH 200                       /* путь от music, как его даёт pcm4.c (MUSIC_PATH + имя — обрезано) */
 static char    *tn_buf;
 static uint16_t tn_off[TN_MAX];
 static int      tn_n, tn_len, tn_cap, tn_ok, tn_nf;
-/* Пути в CP866 -- хвостом, если длинные: папка из DIR и что играет из NOW
+/* Пути в CP866 — хвостом, если длинные: папка из DIR и что играет из NOW
  * (ENAME 0 и FFh). */
 static uint8_t  cwd866[VCHAN_PATH], now866[VCHAN_PATH];
 static int      cwd_l, now_l;
@@ -158,7 +158,7 @@ static void tn_free(void)
     tn_buf = 0; tn_n = tn_len = tn_cap = tn_ok = tn_nf = 0;
 }
 
-/* Знак юникода -> CP866: латиница, кириллица; прочее -- «?». */
+/* Знак юникода -> CP866: латиница, кириллица; прочее — «?». */
 static uint8_t to866(uint32_t u)
 {
     if (u >= 0x20 && u < 0x7F) return (uint8_t)u;
@@ -173,14 +173,14 @@ static uint8_t to866(uint32_t u)
     case 0x0457: return 0xF5;
     case 0x040E: return 0xF6;           /* Ў ў */
     case 0x045E: return 0xF7;
-    case 0x0406: return 'I';            /* І і -- в CP866 их нет */
+    case 0x0406: return 'I';            /* І і — в CP866 их нет */
     case 0x0456: return 'i';
     }
     return '?';
 }
 
-/* Имя файла (UTF-8, а с FatFs в кодировке OEM -- байты не UTF-8) -> CP866,
- * не больше max знаков, первые skip знаков -- мимо; out = 0 -- только
+/* Имя файла (UTF-8, а с FatFs в кодировке OEM — байты не UTF-8) -> CP866,
+ * не больше max знаков, первые skip знаков — мимо; out = 0 — только
  * счёт. Возвращает сколько записано (или насчитано). */
 static int name866s(const char *name, uint8_t *out, int max, int skip)
 {
@@ -211,7 +211,7 @@ static int name866s(const char *name, uint8_t *out, int max, int skip)
 }
 static int name866(const char *name, uint8_t *out, int max) { return name866s(name, out, max, 0); }
 
-/* Путь -> CP866 в out (VCHAN_PATH): длинный -- «..» и хвост. */
+/* Путь -> CP866 в out (VCHAN_PATH): длинный — «..» и хвост. */
 static int path866(const char *path, uint8_t *out)
 {
     int n = name866s(path, 0, UPATH, 0);
@@ -240,7 +240,7 @@ static void tn_add(void *ctx, const char *name)
 }
 static void tn_add2(void *ctx, const char *name, int dir) { (void)dir; tn_add(ctx, name); }
 
-/* Список заново: папку -- прочесть, имена -- перевести. Только дорожки
+/* Список заново: папку — прочесть, имена — перевести. Только дорожки
  * (TRACKS) или подпапки и дорожки (DIR). */
 static int tn_nt, tn_depth;
 static void tn_scan(int dirs)
@@ -373,7 +373,7 @@ static void handle(void)
     if (op >= VOP_TRACKS && op <= VOP_NOW) { tracks(); return; }
     if (op == VOP_DIAG) {
         /* Что TERM.COM вернёт ОС на выходе: регистр квазидиска видит ПЛИС
-         * (0x38), палитру -- журнал кадра. Без палитры (старый битстрим) --
+         * (0x38), палитру — журнал кадра. Без палитры (старый битстрим) —
          * чёрный и белый, как у консоли. */
         if (len) { reply(VS_LEN, 0, 0); return; }
         diag[0] = combo_diag(0);
@@ -423,7 +423,7 @@ static void handle(void)
 
         if (!rev5_present()) { reply(VS_OP, 0, 0); return; }
         if (len != 2 || data[0] > 2) { reply(VS_LEN, 0, 0); return; }
-        if (data[0] == 2 && data[1] == 0) rev5_file_rescan(2);     /* сети: обзор эфира -- раз за список */
+        if (data[0] == 2 && data[1] == 0) rev5_file_rescan(2);     /* сети: обзор эфира — раз за список */
         cnt = rev5_file_count(data[0]);
         r[0] = (uint8_t)(cnt > 255 ? 255 : cnt);
         n = rev5_file_name(data[0], data[1], nm, (int)sizeof nm - 2);
@@ -525,9 +525,9 @@ static void frame_rx(uint8_t b, uint32_t now_ms)
 }
 
 /* Байт с «Вектора». Сразу после очистки строка VCHAN_CL переводит канал в
- * кадры; пока она совпадает, байты придерживаются, разошлась -- уходят модему
+ * кадры; пока она совпадает, байты придерживаются, разошлась — уходят модему
  * все. Так перехват работает и посреди соединения, а модем без SETUP.COM не
- * видит разницы: «AT*CL» у него -- обычная неизвестная команда. */
+ * видит разницы: «AT*CL» у него — обычная неизвестная команда. */
 void vchan_rx(uint8_t b, uint32_t now_ms)
 {
     int i;
@@ -567,8 +567,8 @@ int vchan_poll(uint32_t now_ms)
 
     n = combo_chan_read(buf, (int)sizeof buf, &free, &flushed);
     if (n < 0) return 0;
-    /* Очистка с «Вектора»: начатый кадр и неотданные ответы -- от прежней
-     * программы, канал -- снова модем. Байты, взятые этим же опросом, пришли
+    /* Очистка с «Вектора»: начатый кадр и неотданные ответы — от прежней
+     * программы, канал — снова модем. Байты, взятые этим же опросом, пришли
      * уже после очистки. Соединение модема и его неотданное не трогаются:
      * терминал, вернувшись, продолжит с того же места. */
     if (flushed) { vchan_reset(); tx_len = 0; }

@@ -1,10 +1,10 @@
-/* Образ квазидиска с OS.COM для boots: разбор -- tools/mksetupimg.py. */
+/* Образ квазидиска с OS.COM для boots: разбор — tools/mksetupimg.py. */
 
 #include "setup_img.h"
 
 #include <string.h>
 
-/* Верхний адрес блока b: блоки 0..3 -- (251 - b) КБ, дальше -- (235 - b) КБ. */
+/* Верхний адрес блока b: блоки 0..3 — (251 - b) КБ, дальше — (235 - b) КБ. */
 static uint32_t blk_base(unsigned b)
 {
     unsigned a = ~b & 0xFF;

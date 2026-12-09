@@ -1,20 +1,20 @@
 /* Сокеты модема (modem.c) и списка BBS (bbslist.c) там, где они бывают:
- * на плате (lwip), на маке и в Linux (стенды, v06x, Emu80) -- POSIX как есть,
- * в Windows (Emu80 под MinGW) -- Winsock.
+ * на плате (lwip), на маке и в Linux (стенды, v06x, Emu80) — POSIX как есть,
+ * в Windows (Emu80 под MinGW) — Winsock.
  *
- * Отличия Winsock, ради которых всё это: сокет -- не файл (closesocket, а не
- * close), неблокирующий режим -- ioctlsocket, poll -- WSAPoll, ошибки -- не в
- * errno, а в WSAGetLastError, таймаут чтения -- миллисекунды числом, а не
- * timeval, и до первого сокета -- WSAStartup. Сокет здесь -- int, как в
- * POSIX: в Windows SOCKET -- число побольше, но на деле маленькое, а
- * INVALID_SOCKET в int -- те же -1. */
+ * Отличия Winsock, ради которых всё это: сокет — не файл (closesocket, а не
+ * close), неблокирующий режим — ioctlsocket, poll — WSAPoll, ошибки — не в
+ * errno, а в WSAGetLastError, таймаут чтения — миллисекунды числом, а не
+ * timeval, и до первого сокета — WSAStartup. Сокет здесь — int, как в
+ * POSIX: в Windows SOCKET — число побольше, но на деле маленькое, а
+ * INVALID_SOCKET в int — те же -1. */
 #ifndef COMBO_NETCOMPAT_H
 #define COMBO_NETCOMPAT_H
 
 #ifdef _WIN32
 
 #ifndef _WIN32_WINNT
-#define _WIN32_WINNT 0x0600             /* WSAPoll -- с Vista */
+#define _WIN32_WINNT 0x0600             /* WSAPoll — с Vista */
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -111,7 +111,7 @@ static inline int  net_accept(int ls) { return accept(ls, 0, 0); }
 
 #endif
 
-/* Слушающий неблокирующий сокет TCP на всех адресах. -1 -- порт не взят. */
+/* Слушающий неблокирующий сокет TCP на всех адресах. -1 — порт не взят. */
 static inline int net_listen(unsigned short port)
 {
     struct sockaddr_in a;

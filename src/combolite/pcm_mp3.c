@@ -1,8 +1,8 @@
 /* Источник MP3 для проигрывателя PCM: minimp3 (fw/vendor/minimp3, CC0).
  *
- * Файл или ячейка читается кусками по 16 КБ, кадр за кадром; памяти -- около
- * 23 КБ на дорожку. Частота и число каналов -- по первому кадру; ID3v2 в
- * начале пропускается. MPEG-1/2 layer 1 и 2 не нужны -- MINIMP3_ONLY_MP3.
+ * Файл или ячейка читается кусками по 16 КБ, кадр за кадром; памяти — около
+ * 23 КБ на дорожку. Частота и число каналов — по первому кадру; ID3v2 в
+ * начале пропускается. MPEG-1/2 layer 1 и 2 не нужны — MINIMP3_ONLY_MP3.
  * Заголовок LAME (Xing/Info) даёт петлю без зазора: задержку кодера в начале
  * и хвост в конце не играем. */
 #include "pcm_src.h"
@@ -29,7 +29,7 @@
 #define PCM_MP3_CHUNK 16384
 #endif
 #define CHUNK PCM_MP3_CHUNK
-#define LIVE_MIN 4096                   /* дописываемая ячейка: меньше -- ждать */
+#define LIVE_MIN 4096                   /* дописываемая ячейка: меньше — ждать */
 #define DEC_DELAY 529                   /* задержка minimp3 сверх кодера (замер 13.11.2026) */
 
 typedef struct {
@@ -38,14 +38,14 @@ typedef struct {
     mp3dec_t  dec;
     uint8_t   buf[CHUNK];
     int       len, eof, wait;
-    /* петля без зазора: заголовок LAME говорит, сколько отсчётов в начале --
-     * задержка кодера, и сколько всего настоящих; без него -- 0 и 0 */
+    /* петля без зазора: заголовок LAME говорит, сколько отсчётов в начале —
+     * задержка кодера, и сколько всего настоящих; без него — 0 и 0 */
     long      skip0, total;
     long      skip, done;               /* осталось пропустить; выдано */
     int16_t   pcm[MINIMP3_MAX_SAMPLES_PER_FRAME];   /* кадр, как его дал декодер */
 } mp3_t;
 
-/* PCM_MP3_STATIC (rev4 без PSRAM, CMakeLists.txt): одно состояние статикой --
+/* PCM_MP3_STATIC (rev4 без PSRAM, CMakeLists.txt): одно состояние статикой —
  * ~14 КБ одним куском в дроблёной куче могло не найтись. Источник у
  * проигрывателя один: прежний закрывается до открытия нового (pcm_play.c). */
 #ifdef PCM_MP3_STATIC
@@ -76,14 +76,14 @@ static void refill(mp3_t *m)
 }
 
 /* Один кадр в dst (до MINIMP3_MAX_SAMPLES_PER_FRAME отсчётов); кадров на
- * канал, 0 -- конец, PCM_SRC_WAIT -- ячейку ещё дописывают. info -- его
+ * канал, 0 — конец, PCM_SRC_WAIT — ячейку ещё дописывают. info — его
  * частота и каналы. */
 static int frame(mp3_t *m, int16_t *dst, mp3dec_frame_info_t *info)
 {
     for (;;) {
         int n;
         refill(m);
-        /* Пока ячейку дописывают, хвост буфера -- может быть, полкадра:
+        /* Пока ячейку дописывают, хвост буфера — может быть, полкадра:
          * декодеру его не давать, пока байт мало (он ищет синхронизацию
          * дальше и выкинул бы начало кадра). */
         if (m->wait && m->len < LIVE_MIN) return PCM_SRC_WAIT;
@@ -95,7 +95,7 @@ static int frame(mp3_t *m, int16_t *dst, mp3dec_frame_info_t *info)
         }
         if (n > 0) return n;
         if (info->frame_bytes == 0) {
-            /* синхронизации в буфере нет: хвост без кадра -- конец */
+            /* синхронизации в буфере нет: хвост без кадра — конец */
             if (m->wait) return PCM_SRC_WAIT;
             if (m->eof) return 0;
             if (m->len >= CHUNK) m->len = 0;        /* мусор во весь буфер */
@@ -103,7 +103,7 @@ static int frame(mp3_t *m, int16_t *dst, mp3dec_frame_info_t *info)
     }
 }
 
-/* Кадр MP3 -- до 1152 кадров на канал: n меньше -- не влезет. */
+/* Кадр MP3 — до 1152 кадров на канал: n меньше — не влезет. */
 static int mp3_read(pcm_src_t *s, int16_t *dst, int n)
 {
     mp3_t *m = s->st;
@@ -152,10 +152,10 @@ static void mp3_close(pcm_src_t *s)
 
 static long be32(const uint8_t *p) { return (long)((uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]); }
 
-/* Первый кадр -- Xing/Info с заголовком LAME? Тогда он не звук: data0 за ним,
+/* Первый кадр — Xing/Info с заголовком LAME? Тогда он не звук: data0 за ним,
  * а задержка кодера и хвост дают петлю без зазора. Заголовок пишется только
  * если влезает в кадр: у CBR 24-32 кбит/с на 22 кГц не влезает, у VBR
- * (lame -V) -- да. */
+ * (lame -V) — да. */
 static void lame_tag(mp3_t *m, const mp3dec_frame_info_t *info, int spf)
 {
     const uint8_t *f = m->buf + info->frame_offset, *p;
@@ -170,7 +170,7 @@ static void lame_tag(mp3_t *m, const mp3dec_frame_info_t *info, int spf)
     if (flags & 2) p += 4;
     if (flags & 4) p += 100;
     if (flags & 8) p += 4;
-    m->data0 += info->frame_offset + info->frame_bytes;    /* кадр с тегом -- не звук */
+    m->data0 += info->frame_offset + info->frame_bytes;    /* кадр с тегом — не звук */
     if (!frames || p + 24 > f + fb) return;
     delay = p[21] << 4 | p[22] >> 4;
     pad = (p[22] & 15) << 8 | p[23];
@@ -193,7 +193,7 @@ int pcm_mp3_open(const pcm_io_t *io, pcm_src_t *s)
                  + ((h[5] & 0x10) ? 10 : 0);
     s->st = m;
     mp3_rewind(s);
-    /* первый кадр -- прямо из буфера: нужны его байты, а frame() их сдвигает */
+    /* первый кадр — прямо из буфера: нужны его байты, а frame() их сдвигает */
     refill(m);
     if (m->wait && m->len < LIVE_MIN) goto fail;
     n = mp3dec_decode_frame(&m->dec, m->buf, m->len, m->pcm, &info);

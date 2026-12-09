@@ -5,9 +5,9 @@
  *   .mp3   minimp3 (pcm_mp3.c)
  *   .mod   micromod (pcm_mod.c): ProTracker и многоканальные до 32 каналов
  *
- * Переносимо: stdio, без ESP-IDF -- гоняется на маке (fw/test_pcm.c).
+ * Переносимо: stdio, без ESP-IDF — гоняется на маке (fw/test_pcm.c).
  * WAV и MP3 читают через pcm_io_t: файл или ячейку, которую игра ещё дописывает
- * (тогда «пока нет» -- PCM_SRC_WAIT, а не конец). */
+ * (тогда «пока нет» — PCM_SRC_WAIT, а не конец). */
 #include "pcm_src.h"
 
 #include <stdio.h>
@@ -17,10 +17,10 @@
 
 /* ------------------------------------------------------------- ввод */
 /* Кэш чтения ячейки-файла (14.11.2026). Файл ячейки открыт без буфера stdio
- * (дописывание -- одной записью 4 КБ, pcm_play.c), и каждое чтение по 1 КБ
+ * (дописывание — одной записью 4 КБ, pcm_play.c), и каждое чтение по 1 КБ
  * шло через переход по файлу и невыровненные сектора: на плате №1 через мост
- * SD это 138 блоков кольца в секунду при нужных 172 -- разрывы звука. Здесь
- * читается кусок PCM_IO_CACHE байт по его границе, дальше -- из памяти. До
+ * SD это 138 блоков кольца в секунду при нужных 172 — разрывы звука. Здесь
+ * читается кусок PCM_IO_CACHE байт по его границе, дальше — из памяти. До
  * записанной границы (*have) файл не меняется, так что кэш верен; источник
  * у проигрывателя один. */
 #ifndef PCM_IO_CACHE
@@ -108,7 +108,7 @@ typedef struct {
 static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
 
-/* Ровно n байт заголовка; дозаписываемая ячейка без них -- не WAV (пока). */
+/* Ровно n байт заголовка; дозаписываемая ячейка без них — не WAV (пока). */
 static int io_get(pcm_io_t *io, void *dst, long n)
 {
     return pcm_io_read(io, dst, n) == n ? 0 : -1;
@@ -128,7 +128,7 @@ static int wav_read(pcm_src_t *s, int16_t *dst, int n)
         r = pcm_io_read(&w->io, buf, (long)k * fb);
         if (r == PCM_SRC_WAIT && !got) return PCM_SRC_WAIT;
         if (r <= 0) break;
-        if (r % fb) pcm_io_seek(&w->io, w->io.pos - r % fb);   /* полкадра -- в следующий раз */
+        if (r % fb) pcm_io_seek(&w->io, w->io.pos - r % fb);   /* полкадра — в следующий раз */
         r /= fb;
         if (!r) break;
         for (i = 0; i < r * w->ch; i++)
@@ -154,7 +154,7 @@ static void wav_close(pcm_src_t *s)
     s->st = 0;
 }
 
-/* 0 -- источник готов и владеет io */
+/* 0 — источник готов и владеет io */
 static int wav_open(const pcm_io_t *io0, pcm_src_t *s)
 {
     uint8_t h[12], c[8], fmt[16];
@@ -200,8 +200,8 @@ int pcm_src_known(const char *name)
     return ext_is(name, ".wav") || ext_is(name, ".mp3") || ext_is(name, ".mod");
 }
 
-/* Ячейка проигрывателя: формат -- по содержимому. MOD читается прямо из неё
- * и только целый; WAV и MP3 -- через pcm_io_t, пока её дописывают. */
+/* Ячейка проигрывателя: формат — по содержимому. MOD читается прямо из неё
+ * и только целый; WAV и MP3 — через pcm_io_t, пока её дописывают. */
 int pcm_src_open_mem(uint8_t *const *d, const long *have, long size, pcm_src_t *s)
 {
     pcm_io_t io = { 0, d, have, size, 0 };

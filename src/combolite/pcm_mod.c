@@ -1,9 +1,9 @@
 /* Источник MOD для проигрывателя PCM: micromod (fw/vendor/micromod, BSD-3).
  *
  * ProTracker MOD и многоканальные (6CHN, 8CHN, ..., до 32 каналов). Модуль
- * целиком в памяти (на ESP -- в PSRAM, malloc больше 16 КБ идёт туда), не
- * больше MOD_MAX; из ячейки проигрывателя -- прямо из её памяти. Раскладывает сразу на частоте ПЛИС (PCM_RATE), стерео, так
- * что пересчёта нет. micromod -- один на всю программу: дорожка одна. */
+ * целиком в памяти (на ESP — в PSRAM, malloc больше 16 КБ идёт туда), не
+ * больше MOD_MAX; из ячейки проигрывателя — прямо из её памяти. Раскладывает сразу на частоте ПЛИС (PCM_RATE), стерео, так
+ * что пересчёта нет. micromod — один на всю программу: дорожка одна. */
 #include "pcm_src.h"
 #include "vendor/micromod/micromod.h"
 
@@ -15,7 +15,7 @@
 
 typedef struct {
     signed char *data;
-    int          own;                   /* data -- наша (из файла), а не ячейки */
+    int          own;                   /* data — наша (из файла), а не ячейки */
     long         len, pos;              /* длина песни и позиция, кадры */
 } mod_t;
 
@@ -51,7 +51,7 @@ static void mod_close(pcm_src_t *s)
 static int mod_start(mod_t *m, pcm_src_t *s)
 {
     if (micromod_initialise(m->data, PCM_RATE) < 0) return -1;
-    /* 4 канала -- 64 без искажений, больше -- тише (micromod.h) */
+    /* 4 канала — 64 без искажений, больше — тише (micromod.h) */
     micromod_set_gain(micromod_mute_channel(-1) <= 4 ? 64 : 32);
     m->len = micromod_calculate_song_duration();
     micromod_set_position(0);
@@ -72,19 +72,19 @@ int pcm_mod_open(FILE *f, pcm_src_t *s)
     m = calloc(1, sizeof *m);
     if (!m || !(m->data = malloc((size_t)len))) { free(m); return -1; }
     memcpy(m->data, hdr, sizeof hdr);
-    /* короткий файл (обрезанные сэмплы) -- дополнить тишиной */
+    /* короткий файл (обрезанные сэмплы) — дополнить тишиной */
     memset(m->data + sizeof hdr, 0, (size_t)(len - (long)sizeof hdr));
     if (fread(m->data + sizeof hdr, 1, (size_t)(len - (long)sizeof hdr), f) == 0 && len > (long)sizeof hdr) {
         free(m->data); free(m); return -1;
     }
     m->own = 1;
     if (mod_start(m, s) < 0) { free(m->data); free(m); return -1; }
-    fclose(f);                          /* модуль в памяти -- файл больше не нужен */
+    fclose(f);                          /* модуль в памяти — файл больше не нужен */
     return 0;
 }
 
 /* Модуль, который уже лежит в памяти (ячейка проигрывателя): без копии, но
- * только целый -- micromod читает сэмплы до конца по заголовку. */
+ * только целый — micromod читает сэмплы до конца по заголовку. */
 int pcm_mod_open_mem(const uint8_t *data, long len, pcm_src_t *s)
 {
     mod_t *m;

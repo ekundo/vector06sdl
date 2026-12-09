@@ -1,10 +1,10 @@
 /* Скачивание для моста Gopher на маке, в Linux и Windows: curl в трубе (fetch.h).
  *
  * Без новых библиотек: curl есть везде, где живут стенды и эмуляторы (в
- * Windows -- свой, с Windows 10). Труба не блокирует модем: в POSIX она
+ * Windows — свой, с Windows 10). Труба не блокирует модем: в POSIX она
  * неблокирующая, в Windows прежде чтения спрашиваем, сколько в ней есть
- * (PeekNamedPipe). Ошибка HTTP -- curl с -f молчит и выходит с кодом 22;
- * тогда считаем, что файла нет (404), а прочие коды выхода -- что не дошли (0).
+ * (PeekNamedPipe). Ошибка HTTP — curl с -f молчит и выходит с кодом 22;
+ * тогда считаем, что файла нет (404), а прочие коды выхода — что не дошли (0).
  *
  * В Windows curl запускается сам, без cmd.exe и _popen: у оконной программы
  * (Emu80) нет консоли, и _popen открывал бы на каждую загрузку окно cmd.exe.
@@ -38,8 +38,8 @@ static FILE *pipe_f;
 #define RUNNING (pipe_f != 0)
 #endif
 static int   status;
-static int   state;                     /* 0 -- нет, 1 -- идёт, 2 -- кончилось, 3 -- не вышло */
-static int   gem;                       /* идёт Gemini: конец трубы с байтами -- не ошибка */
+static int   state;                     /* 0 — нет, 1 — идёт, 2 — кончилось, 3 — не вышло */
+static int   gem;                       /* идёт Gemini: конец трубы с байтами — не ошибка */
 static long  got;
 
 #ifdef _WIN32
@@ -71,7 +71,7 @@ static int spawn(char *cmd)
     return 0;
 }
 
-/* Код выхода curl; -1 -- неизвестен. */
+/* Код выхода curl; -1 — неизвестен. */
 static int finish(void)
 {
     DWORD code = (DWORD)-1;
@@ -121,9 +121,9 @@ int fetch_open(const char *url)
 #ifndef _WIN32
 /* Какой openssl звать. Программа, запущенная из Finder (Emu80, v06x.app), не
  * видит PATH оболочки и нашла бы только системный LibreSSL: он не знает
- * -verify_hostname и сверяет лишь цепочку сертификата. Поэтому сперва --
- * OpenSSL из Homebrew по полному пути; его нет -- системный, с проверкой
- * цепочки без имени хоста. *full -- можно ли -verify_hostname. */
+ * -verify_hostname и сверяет лишь цепочку сертификата. Поэтому сперва —
+ * OpenSSL из Homebrew по полному пути; его нет — системный, с проверкой
+ * цепочки без имени хоста. *full — можно ли -verify_hostname. */
 static const char *ossl(int *full)
 {
     static const char *const paths[] = { "/opt/homebrew/bin/openssl", "/usr/local/bin/openssl", 0 };
@@ -136,10 +136,10 @@ static const char *ossl(int *full)
 }
 #endif
 
-/* Gemini -- openssl s_client: запрос идёт ему на вход, ответ -- в трубу. С
+/* Gemini — openssl s_client: запрос идёт ему на вход, ответ — в трубу. С
  * -quiet он не печатает сертификат и не выходит по концу входа, а ждёт, пока
  * сервер закроет соединение. Сервер часто закрывает без close_notify, и
- * openssl выходит с ошибкой -- поэтому ответ с байтами считается целым. */
+ * openssl выходит с ошибкой — поэтому ответ с байтами считается целым. */
 int fetch_gemini(const char *host, int port, const char *url, int trust_new)
 {
 #ifdef _WIN32
@@ -169,8 +169,8 @@ int fetch_gemini(const char *host, int port, const char *url, int trust_new)
 #endif
 }
 
-/* Сколько байт трубы можно прочесть, не блокируясь: >0, 0 -- пока нечего,
- * -1 -- труба кончилась (curl вышел). */
+/* Сколько байт трубы можно прочесть, не блокируясь: >0, 0 — пока нечего,
+ * -1 — труба кончилась (curl вышел). */
 static int pipe_read(uint8_t *buf, int max)
 {
 #ifdef _WIN32
@@ -230,9 +230,9 @@ void fetch_close(void)
 }
 
 /* ---------------------------------------------------------- TLS-туннель
- * openssl s_client с двумя трубами: вход -- байты от «Вектора», выход -- к
+ * openssl s_client с двумя трубами: вход — байты от «Вектора», выход — к
  * нему. С -quiet он молчит о сертификате и не выходит по концу входа.
- * Соединился ли он, снаружи не видно: туннель «готов» сразу, а не вышло --
+ * Соединился ли он, снаружи не видно: туннель «готов» сразу, а не вышло —
  * труба кончится, и модем скажет NO CARRIER. */
 #ifdef _WIN32
 int  tls_open(const char *host, int port) { (void)host; (void)port; return -1; }
@@ -265,7 +265,7 @@ int tls_open(const char *host, int port)
     }
     if (pipe(pin)) return -1;
     if (pipe(pout)) { close(pin[0]); close(pin[1]); return -1; }
-    signal(SIGPIPE, SIG_IGN);           /* openssl вышел -- запись не должна убить эмулятор */
+    signal(SIGPIPE, SIG_IGN);           /* openssl вышел — запись не должна убить эмулятор */
     tls_pid = fork();
     if (tls_pid < 0) { tls_pid = 0; close(pin[0]); close(pin[1]); close(pout[0]); close(pout[1]); return -1; }
     if (tls_pid == 0) {

@@ -1,4 +1,4 @@
-/* Папка music проигрывателя -- см. music.h. */
+/* Папка music проигрывателя — см. music.h. */
 #include "music.h"
 #include <dirent.h>
 #include <stdio.h>
@@ -14,19 +14,19 @@
 static char root_[MUSIC_ROOT_MAX];
 static char cwd[MUSIC_PATH];            /* текущая папка от корня: "" или «A/B» */
 /* папка следующего открытия: q.scope (music_play) или now_dir (music_poll);
- * 0 -- текущая */
+ * 0 — текущая */
 static const char *pend;
 static char now_dir[MUSIC_PATH], now_name[MUSIC_NAME];
 static int  now_on;
 static unsigned chg;
-/* Очередь «подряд»: own -- последнюю команду проигрывателю дали мы (номер
- * serial), scope -- папка, с которой начали, ok -- в этом круге что-то
+/* Очередь «подряд»: own — последнюю команду проигрывателю дали мы (номер
+ * serial), scope — папка, с которой начали, ok — в этом круге что-то
  * зазвучало (иначе «все по кругу» на одних битых файлах крутилось бы без
  * конца). */
 static struct { int own, mode, ok; unsigned long serial; char scope[MUSIC_PATH]; } q;
 static char sp[sizeof root_ + MUSIC_PATH + 1];   /* полный путь папки */
 
-/* Что умеет проигрыватель -- как pcm_src_known (pcm_src.c): здесь своё,
+/* Что умеет проигрыватель — как pcm_src_known (pcm_src.c): здесь своё,
  * чтобы стенды не тянули разбор файлов. */
 static int ext_is(const char *n, const char *e)
 {
@@ -48,7 +48,7 @@ static int depth_of(const char *p)
     return d;
 }
 
-/* Запись папки: 1 -- подпапка, 0 -- дорожка, -1 -- ни то ни другое. */
+/* Запись папки: 1 — подпапка, 0 — дорожка, -1 — ни то ни другое. */
 static int kind(const struct dirent *e)
 {
     if (e->d_name[0] == '.') return -1;         /* ., .., ._x.mp3 мака, .Trashes */
@@ -56,8 +56,8 @@ static int kind(const struct dirent *e)
     return known(e->d_name) ? 0 : -1;
 }
 
-/* k наименьших имён по алфавиту без учёта регистра -- ровно первые k, как
- * в отсортированной папке целиком, но памяти -- на k имён. */
+/* k наименьших имён по алфавиту без учёта регистра — ровно первые k, как
+ * в отсортированной папке целиком, но памяти — на k имён. */
 typedef struct { char **v; int n, k; } top_t;
 
 static int top_init(top_t *t, int k)
@@ -85,7 +85,7 @@ static void top_add(top_t *t, const char *nm)
     t->n++;
 }
 
-/* Папку dir -- в два списка (любой может быть пустым, k = 0). -1 -- нет папки. */
+/* Папку dir — в два списка (любой может быть пустым, k = 0). -1 — нет папки. */
 static int collect(const char *dir, top_t *f, top_t *t)
 {
     struct dirent *e;
@@ -197,13 +197,13 @@ int  music_get_mode(void) { return q.mode; }
 int  music_seq_on(void) { return q.own && q.mode >= MUSIC_SEQ; }
 void music_cancel(void) { q.own = 0; }
 
-/* ОБХОД. Рабочие буферы -- из кучи на время поиска: стеки задач малы, а
+/* ОБХОД. Рабочие буферы — из кучи на время поиска: стеки задач малы, а
  * статикой они лежали бы всегда. */
 typedef struct { char path[MUSIC_PATH], best[MUSIC_NAME], aft[MUSIC_NAME]; } walk_t;
 
-/* Лучшая запись вида want в папке w->path строго после after (0 -- первая)
- * -- в w->best. 1 -- нашлась, 0 -- нет (или папки нет). *before -- сколько
- * записей того же вида не позже after: номер найденной -- *before + 1. */
+/* Лучшая запись вида want в папке w->path строго после after (0 — первая)
+ * — в w->best. 1 — нашлась, 0 — нет (или папки нет). *before — сколько
+ * записей того же вида не позже after: номер найденной — *before + 1. */
 static int scan(walk_t *w, int want, const char *after, int *before)
 {
     struct dirent *e;
@@ -223,16 +223,16 @@ static int scan(walk_t *w, int want, const char *after, int *before)
     return found;
 }
 
-/* Следующая дорожка вглубь после дорожки name папки dir (name = 0 -- первая
- * дорожка поддерева dir), не выходя из scope. 1 -- нашлась: папка в
- * w->path, имя в w->best, номер в папке -- *n. */
+/* Следующая дорожка вглубь после дорожки name папки dir (name = 0 — первая
+ * дорожка поддерева dir), не выходя из scope. 1 — нашлась: папка в
+ * w->path, имя в w->best, номер в папке — *n. */
 static int walk_next(walk_t *w, const char *dir, const char *name, const char *scope, int *n)
 {
     int before;
     size_t l, sl = strlen(scope);
     snprintf(w->path, sizeof w->path, "%s", dir);
     if (scan(w, 0, name, &before) && before < MUSIC_TRACKS) { *n = before + 1; return 1; }
-    w->aft[0] = 0;                              /* подпапки -- с первой */
+    w->aft[0] = 0;                              /* подпапки — с первой */
     for (;;) {
         if (depth_of(w->path) < MUSIC_DEPTH && scan(w, 1, w->aft[0] ? w->aft : 0, 0)) {
             l = strlen(w->path);
@@ -243,10 +243,10 @@ static int walk_next(walk_t *w, const char *dir, const char *name, const char *s
             if (l) w->path[l++] = '/';
             strcpy(w->path + l, w->best);
             if (scan(w, 0, 0, &before)) { *n = 1; return 1; }
-            w->aft[0] = 0;                      /* дорожек нет -- в её подпапки */
+            w->aft[0] = 0;                      /* дорожек нет — в её подпапки */
             continue;
         }
-        /* подпапки кончились -- наверх, к следующей соседке */
+        /* подпапки кончились — наверх, к следующей соседке */
         l = strlen(w->path);
         if (l <= sl || strcmp(w->path, scope) == 0) return 0;
         {
@@ -265,16 +265,16 @@ int music_poll(int playing, unsigned long serial)
     if (serial != q.serial) { q.own = 0; return 0; }        /* чужая команда */
     if (playing) { q.ok = 1; return 0; }
     if (q.mode < MUSIC_SEQ) { q.own = 0; return 0; }        /* одна: доиграла */
-    /* дорожки n в папке не оказалось (не открылась даже по имени) -- идти не
+    /* дорожки n в папке не оказалось (не открылась даже по имени) — идти не
      * от чего: стоп */
     if (!now_on || !(w = malloc(sizeof *w))) { q.own = 0; return 0; }
     found = walk_next(w, now_dir, now_name, q.scope, &n);
-    if (!found && q.mode == MUSIC_ALL && q.ok) {          /* круг -- сначала */
+    if (!found && q.mode == MUSIC_ALL && q.ok) {          /* круг — сначала */
         q.ok = 0;
         found = walk_next(w, q.scope, 0, q.scope, &n);
     }
     if (found) {
-        /* играющей считаем её сразу: не откроется -- следующий виток пойдёт
+        /* играющей считаем её сразу: не откроется — следующий виток пойдёт
          * дальше от неё, а не по кругу на ней */
         strcpy(now_dir, w->path);
         pend = now_dir;
@@ -285,7 +285,7 @@ int music_poll(int playing, unsigned long serial)
     return found ? n : 0;
 }
 
-/* Длинный путь -- хвостом: имя дорожки важнее папок над ней. */
+/* Длинный путь — хвостом: имя дорожки важнее папок над ней. */
 int music_now_path(char *out, int max)
 {
     size_t d = strlen(now_dir), n = strlen(now_name), l = d + (d ? 1 : 0) + n, skip;
@@ -293,7 +293,7 @@ int music_now_path(char *out, int max)
     out[0] = 0;
     if (!now_on) return 0;
     skip = l + 1 > (size_t)max ? l + 1 - (size_t)max : 0;
-    /* путь -- папка, «/», имя; skip первых байт долой */
+    /* путь — папка, «/», имя; skip первых байт долой */
     {
         size_t i, k = 0;
         for (i = skip; i < l; i++)

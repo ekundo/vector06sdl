@@ -1,15 +1,15 @@
 /* Модель канала для проверки программ «Вектора» (tools/test_setup.py,
  * tools/test_term.py) и для эмулятора: настоящий vchan.c и modem.c, а вместо
- * ПЛИС -- две очереди по 16 байт, как в hdl/vchan.v, и плата в памяти.
+ * ПЛИС — две очереди по 16 байт, как в hdl/vchan.v, и плата в памяти.
  * Собирается в разделяемую библиотеку и зовётся из питона. Эмулятор 8080
- * дёргает sim_in/sim_out на IN/OUT портов 28h-2Dh, а sim_esp -- опрос ESP. */
+ * дёргает sim_in/sim_out на IN/OUT портов 28h-2Dh, а sim_esp — опрос ESP. */
 
 #include "vchan.h"
 #include "board.h"
 #include "combo.h"
 #include "modem.h"
 
-/* Палитра машины и регистр квазидиска 10h -- для ответа на DIAG. Стенды
+/* Палитра машины и регистр квазидиска 10h — для ответа на DIAG. Стенды
  * берут заглушки, эмулятор (v06x, ветка combolite) ставит свои крюки. */
 static int stub_palette(uint8_t pal[SCR_PAL_BYTES])
 {
@@ -69,9 +69,9 @@ uint8_t board_features(void)  { return 0xBF; }
 uint8_t board_features2(void) { return 0x0B; }
 
 /* ---------------------------------------------------------- проигрыватель */
-/* Папка music -- настоящая папка на маке (sim_music_root) и настоящий
- * music.c: текущая папка, списки, очередь «подряд» -- как в pcm4.c. Сам
- * проигрыватель (порт 3Ch) -- модель в питоне (tools/test_mp3.py): почту
+/* Папка music — настоящая папка на маке (sim_music_root) и настоящий
+ * music.c: текущая папка, списки, очередь «подряд» — как в pcm4.c. Сам
+ * проигрыватель (порт 3Ch) — модель в питоне (tools/test_mp3.py): почту
  * платы он получает через sim_pcm_cmd, о себе сообщает sim_pcm_now и
  * счётчиком sim_pcm_serial (pcm_cmd_serial на плате). music.c включён
  * сюда, а не отдельным файлом: стенды (test_setup, test_term) и эмулятор
@@ -148,15 +148,15 @@ static void sim_queue(void)
 }
 
 /* ---------------------------------------------------------- настройка rev5 */
-/* Числа, имена образов и их списки, как hdd_esp.c, -- для tools/test_setup.py
- * (настройка платы с «Вектора», doc/SETUP.md). sim_rev5 = 0 -- платы без rev5:
- * числа -1, STRGET/STRSET/FILE -- VS_OP, как слабые заглушки vchan.c.
+/* Числа, имена образов и их списки, как hdd_esp.c, — для tools/test_setup.py
+ * (настройка платы с «Вектора», doc/SETUP.md). sim_rev5 = 0 — платы без rev5:
+ * числа -1, STRGET/STRSET/FILE — VS_OP, как слабые заглушки vchan.c.
  * setup_enter и setup_leave только считают вызовы. */
 int sim_rev5;
 int sim_setup_enters, sim_setup_leaves;
-static int  r5n[5] = { 3, 0, 0, 0, 0 };            /* kd_vvod, kd_save (маски дисков), vfd_letter, dav_on */
+static int  r5n[6] = { 3, 0, 0, 0, 0, 0 };            /* kd_vvod, kd_save (маски дисков), vfd_letter, dav_on */
 static char r5s[4][32] = { "kvaz1.edd", "kvaz2.edd", "", "" };
-static char r5l[3][8][32];                      /* списки: 0 -- .edd, 1 -- .fdd, 2 -- сети Wi-Fi */
+static char r5l[3][8][32];                      /* списки: 0 — .edd, 1 — .fdd, 2 — сети Wi-Fi */
 static int  r5c[3];
 static char wf_ssid[33], wf_pass[64];           /* Wi-Fi: заданное, ждёт WIFI */
 static int  wf_have, wf_plen;
@@ -166,21 +166,22 @@ int  sim_wifi_applies;
 void sim_r5_clear(void) { r5c[0] = r5c[1] = r5c[2] = 0; }
 void sim_r5_list(int kind, const char *name) { if (r5c[kind] < 8) snprintf(r5l[kind][r5c[kind]++], 32, "%s", name); }
 int  sim_r5_num(int id) { return r5n[id]; }
+void sim_r5_setnum(int id, int v) { r5n[id] = v; }
 const char *sim_r5_str(int id) { return r5s[id]; }
 __attribute__((weak)) void setup_enter(void) { sim_setup_enters++; }
 __attribute__((weak)) void setup_leave(void) { sim_setup_leaves++; }
 
-int rev5_num_get(int id) { return sim_rev5 && id >= 0 && id < 5 ? r5n[id] : -1; }
+int rev5_num_get(int id) { return sim_rev5 && id >= 0 && id < 6 ? r5n[id] : -1; }
 int rev5_num_set(int id, int v)
 {
-    if (!sim_rev5 || id < 0 || id > 4 || v < 0 || v > (id == 2 ? 2 : id < 2 ? 3 : 1)) return -1;
+    if (!sim_rev5 || id < 0 || id > 5 || v < 0 || v > (id == 2 ? 2 : id < 2 ? 3 : 1)) return -1;
     r5n[id] = v;
     return 0;
 }
 int rev5_str_get(int id, char *out, int max)
 {
     int l;
-    if (sim_rev5 && id >= 4 && id <= 6) {          /* Wi-Fi: имя -- заданное или сохранённое, пароль пуст */
+    if (sim_rev5 && id >= 4 && id <= 6) {          /* Wi-Fi: имя — заданное или сохранённое, пароль пуст */
         const char *s = id != 4 ? "" : wf_have ? wf_ssid : sim_wifi_ssid;
         l = (int)strlen(s);
         if (l > max) l = max;
@@ -264,7 +265,7 @@ int sim_field(int id)
 #define Q CHAN_DEPTH
 static uint8_t v2e[16], e2v[16];
 static int v2e_r, v2e_n, e2v_r, e2v_n, flushed, polled, dlab;
-int sim_esp_on = 1;                 /* 0 -- ESP молчит, LSR = 00h */
+int sim_esp_on = 1;                 /* 0 — ESP молчит, LSR = 00h */
 
 static void flush(void) { v2e_r = v2e_n = e2v_r = e2v_n = 0; flushed = 1; }
 
@@ -312,5 +313,5 @@ void sim_esp(unsigned now_ms)
     sim_queue();
 }
 
-/* Модем -- до первого опроса. */
+/* Модем — до первого опроса. */
 void sim_init(void) { modem_init(); }
