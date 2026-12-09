@@ -154,7 +154,7 @@ static void sim_queue(void)
  * setup_enter и setup_leave только считают вызовы. */
 int sim_rev5;
 int sim_setup_enters, sim_setup_leaves;
-static int  r5n[4] = { 3, 0, 0, 0 };            /* kd_vvod, kd_save (маски дисков), vfd_letter, dav_on */
+static int  r5n[5] = { 3, 0, 0, 0, 0 };            /* kd_vvod, kd_save (маски дисков), vfd_letter, dav_on */
 static char r5s[4][32] = { "kvaz1.edd", "kvaz2.edd", "", "" };
 static char r5l[3][8][32];                      /* списки: 0 -- .edd, 1 -- .fdd, 2 -- сети Wi-Fi */
 static int  r5c[3];
@@ -170,10 +170,10 @@ const char *sim_r5_str(int id) { return r5s[id]; }
 __attribute__((weak)) void setup_enter(void) { sim_setup_enters++; }
 __attribute__((weak)) void setup_leave(void) { sim_setup_leaves++; }
 
-int rev5_num_get(int id) { return sim_rev5 && id >= 0 && id < 4 ? r5n[id] : -1; }
+int rev5_num_get(int id) { return sim_rev5 && id >= 0 && id < 5 ? r5n[id] : -1; }
 int rev5_num_set(int id, int v)
 {
-    if (!sim_rev5 || id < 0 || id > 3 || v < 0 || v > (id == 2 ? 2 : id < 2 ? 3 : 1)) return -1;
+    if (!sim_rev5 || id < 0 || id > 4 || v < 0 || v > (id == 2 ? 2 : id < 2 ? 3 : 1)) return -1;
     r5n[id] = v;
     return 0;
 }

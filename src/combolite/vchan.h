@@ -203,7 +203,8 @@
 #define VF_KD_SAVE      19
 #define VF_VFD_LETTER   20
 #define VF_DAV_ON       21
-#define VF_COUNT        22
+#define VF_MOUSE_OFF    22      /* rev5: мышь выключена (rev5_cfg_t.mouse_off) */
+#define VF_COUNT        23
 
 /* Разбор: байты с «Вектора» по одному, now_ms -- монотонные миллисекунды. */
 void vchan_reset(void);                 /* как после очистки: модем, ждём VCHAN_CL */
