@@ -4,6 +4,7 @@
 #include "blit_core.h"
 #include <string.h>
 
+#include "blit_font.h"
 #define T_BIT     0x80               /* точка прозрачна */
 #define F_RAW     0x100              /* внутренний флаг рисования: байт как есть (COPY) */
 
@@ -644,6 +645,31 @@ static void do_show(blit_ctx * c)
     c->frame_start_ns = c->cost_ns;
 }
 
+/* Встроенный курсор (ред. 3.10): стрелка 6 x 10 в ресурсе BLIT_NRES - 1, создаётся по первому запросу (байт 9
+ * заголовка = FEh) и после RESET заново; значение точки — белый (3 в режиме 512, 15 в 256), остальное прозрачно. */
+static const char * const cur_arrow[10] = { "#.....", "##....", "###...", "####..", "#####.", "######", "####..",
+                                            "##.#..", "#..##.", "....#." };
+
+static void full_clip(uint8_t * cl, int w, int h);
+
+static uint8_t builtin_cursor(blit_ctx * c)
+{
+    blit_res * p = &c->res[BLIT_NRES - 1];
+    int j, i, w = cpx(c);
+    if (!p->px) {
+        p->px = (uint8_t *)xalloc(c, (uint32_t)w * 10);
+        if (!p->px) return 0xff;
+        memset(p->px, T_BIT, (size_t)w * 10);
+        for (j = 0; j < 10; ++j)
+            for (i = 0; i < 6; ++i)
+                if (cur_arrow[j][i] == '#') p->px[(size_t)(9 - j) * (size_t)w + i] = (uint8_t)(c->mode ? 3 : 15);
+        p->w = (uint16_t)w; p->h = 10;
+        full_clip(p->clip, 8, 10);
+        ++p->gen;
+    }
+    return BLIT_NRES - 1;
+}
+
 void blit_cursor_poll(blit_ctx * c)
 {
     uint8_t b[7];
@@ -651,6 +677,7 @@ void blit_cursor_poll(blit_ctx * c)
     kd_read(c, c->page, (uint16_t)(c->base + BLIT_H_CURX), 7, b);   /* байты 7..13 */
     c->cur_x = (uint16_t)(c->mode ? (b[0] << 1 | (b[6] & 1)) : b[0]);
     c->cur_y = b[1]; c->cur_s = b[2];
+    if (c->cur_s == BLIT_CUR_BUILTIN) c->cur_s = builtin_cursor(c);   /* ред. 3.10: встроенная стрелка */
 }
 
 static int cur_valid(const blit_ctx * c)
@@ -875,9 +902,10 @@ static int exec(blit_ctx * c)
         if (f & BLIT_F_XNEG) x -= 256;
         if (f & BLIT_F_XHI) x += 256;
         if ((e = tgt_get(c, &t))) return e;
-        if (r >= BLIT_NRES || !c->res[r].px) return BLIT_E_RES;
-        sr = &c->res[r];
-        if (cw < 1 || cw > cpx(c) || h > sr->h) return BLIT_E_SIZE;
+        if (r == 0xff) sr = 0;               /* встроенный шрифт 6 x 10 (blit_font.h): атлас не нужен */
+        else if (r >= BLIT_NRES || !c->res[r].px) return BLIT_E_RES;
+        else sr = &c->res[r];
+        if (sr ? (cw < 1 || cw > cpx(c) || h > sr->h) : (cw < 1 || cw > 6)) return BLIT_E_SIZE;
         /* цвет как у FILL: в 512 делится на чётную (c & 3) и нечётную (c >> 2 & 3) точки; FFh -- прозрачный */
         cf = fg == 0xff ? T_BIT : (uint8_t)(fg & 15); bf = bg == 0xff ? T_BIT : (uint8_t)(bg & 15);
         ce = co = cf; be = bo = bf;
@@ -886,16 +914,20 @@ static int exec(blit_ctx * c)
             if (bg != 0xff) { be = (uint8_t)(bg & 3); bo = (uint8_t)((bg >> 2) & 3); }
         }
         for (k = 0; k < n; ++k) {
-            int code = c->pay[k], gx = (code & 31) * cpx(c), gy = sr->h - 1 - (code >> 5) * h, dx = x + k * adv;
+            int code = c->pay[k], dx = x + k * adv, gx = 0, gy = 0;
             sview s;
-            if (gy - h + 1 < 0 || gx + cw > sr->w) { e = BLIT_E_SIZE; continue; }   /* знака в атласе нет: пропустить */
-            s.px = sr->px; s.stride = sr->w; s.x0 = gx; s.y0 = gy; s.down = 1; s.rows = sr->h;
+            if (sr) {
+                gx = (code & 31) * cpx(c); gy = sr->h - 1 - (code >> 5) * h;
+                if (gy - h + 1 < 0 || gx + cw > sr->w) { e = BLIT_E_SIZE; continue; }   /* знака в атласе нет: пропустить */
+                s.px = sr->px; s.stride = sr->w; s.x0 = gx; s.y0 = gy; s.down = 1; s.rows = sr->h;
+            }
             for (j = 0; j < h; ++j) {
                 int ty = ymod(y - j, t.h), touched = 0;
-                const uint8_t * sp = srow(&s, j);
+                const uint8_t * sp = sr ? srow(&s, j) : 0;
                 uint8_t * tr = t.px + (size_t)ty * (size_t)t.w;
                 for (i = 0; i < cw; ++i) {
-                    int tx = dx + i, ink = sp[i] && !(sp[i] & T_BIT);
+                    int tx = dx + i, ink = sp ? (sp[i] && !(sp[i] & T_BIT))
+                                              : (j < 10 && ((g_blit_font[j + (i & 1) * 10][code] >> (7 - (i >> 1))) & 1));
                     uint8_t v;
                     if (tx < 0) continue;
                     if (tx >= t.w) break;

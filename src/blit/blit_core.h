@@ -29,7 +29,7 @@
 extern "C" {
 #endif
 
-#define BLIT_VERSION     2          /* заголовок кольца, байт 6 */
+#define BLIT_VERSION     3          /* заголовок кольца, байт 6 */
 #define BLIT_NRES        64         /* ресурсы-холсты 0..63 */
 #define BLIT_RING_SIZE   0x1000     /* кольцо: 4 КБ */
 #define BLIT_RING_HDR    16         /* заголовок */
@@ -54,6 +54,8 @@ extern "C" {
 
 /* страница-признак для kd_read: зеркало видеоОЗУ, адрес процессора 8000h..FFFFh (ESP читает его у ПЛИС) */
 #define BLIT_PAGE_VRAM   8
+
+#define BLIT_CUR_BUILTIN 0xFE   /* байт 9 заголовка: встроенная стрелка (ред. 3.10) */
 
 /* команды */
 enum {
