@@ -213,7 +213,8 @@
 #define VF_DAV_ON       21
 #define VF_LANG         23      /* rev5: язык SETUP.COM, 0 русский, 1 английский (rev5_cfg_t.lang) */
 #define VF_MOUSE_OFF    22      /* rev5: мышь выключена (rev5_cfg_t.mouse_off) */
-#define VF_COUNT        24
+#define VF_PCM_OFF      24      /* rev5: проигрыватель PCM выключен: ESP его не обслуживает, звука нет (rev5_cfg_t.pcm_off) */
+#define VF_COUNT        25
 
 /* Разбор: байты с «Вектора» по одному, now_ms — монотонные миллисекунды. */
 void vchan_reset(void);                 /* как после очистки: модем, ждём VCHAN_CL */

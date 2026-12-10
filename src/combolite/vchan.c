@@ -92,7 +92,7 @@ static void fields(const board_settings_t *s, uint8_t f[VF_COUNT])
     f[VF_CPY_OFF]   = s->cpy_off;
     f[VF_MOUSE_LEFT] = s->mouse_left;
     for (i = 0; i < 8; i++) f[VF_VOL0 + i] = s->vol[i];
-    for (i = 0; i < 6; i++) {
+    for (i = 0; i < 7; i++) {
         int v = rev5_num_get(i);
         f[VF_KD_VVOD + i] = (uint8_t)(v < 0 ? 0 : v);
     }
@@ -109,7 +109,7 @@ static int rev5_num_ok(int field, int v)
 static const char *const fnames[VF_COUNT] = {
     "DEV_OFF", "FDC_RDY", "FDC_PC", "VGA60", "VI53_OFF", "BOOT", "FDD_CABLE", "AUTOSTART",
     "CPY_OFF", "MOUSE_LEFT", "VOL0", "VOL1", "VOL2", "VOL3", "VOL4", "VOL5", "VOL6", "VOL7",
-    "KD_VVOD", "KD_SAVE", "VFD_LETTER", "DAV_ON", "MOUSE_OFF", "LANG"
+    "KD_VVOD", "KD_SAVE", "VFD_LETTER", "DAV_ON", "MOUSE_OFF", "LANG", "PCM_OFF"
 };
 
 static void set_field(board_settings_t *s, int id, uint8_t v)
