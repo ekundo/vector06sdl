@@ -162,12 +162,31 @@ static char wf_ssid[33], wf_pass[64];           /* Wi-Fi: заданное, жд
 static int  wf_have, wf_plen;
 char sim_wifi_ssid[33], sim_wifi_pass[64];      /* что «сохранила» плата (WIFI) */
 int  sim_wifi_applies;
+/* WebDAV и ключ морды из настройки: что «сохранила» плата (DAV, KEY) */
+static char dv_u[32], dv_p[64], ky[33];
+static int  dv_plen, dv_uset, dv_pset, ky_len;
+char sim_dav_user[32], sim_dav_pass[64], sim_key[33];
+int  sim_dav_applies, sim_key_applies;
+const char *sim_key_salt = "0123456789abcdef";
 
 void sim_r5_clear(void) { r5c[0] = r5c[1] = r5c[2] = 0; }
 void sim_r5_list(int kind, const char *name) { if (r5c[kind] < 64) snprintf(r5l[kind][r5c[kind]++], 32, "%s", name); }
 int  sim_r5_num(int id) { return r5n[id]; }
 void sim_r5_setnum(int id, int v) { r5n[id] = v; }
 const char *sim_r5_str(int id) { return r5s[id]; }
+int rev5_dav_apply(void)
+{
+    if (!dv_uset || !dv_pset || !dv_u[0] || !dv_p[0]) return -1;
+    memcpy(sim_dav_user, dv_u, sizeof sim_dav_user); memcpy(sim_dav_pass, dv_p, sizeof sim_dav_pass);
+    dv_uset = dv_pset = 0; dv_plen = 0; sim_dav_applies++;
+    return 0;
+}
+int rev5_key_apply(void)
+{
+    if (ky_len != 32) return -1;
+    memcpy(sim_key, ky, sizeof sim_key); ky_len = 0; sim_key_applies++;
+    return 0;
+}
 __attribute__((weak)) void setup_enter(void) { sim_setup_enters++; }
 __attribute__((weak)) void setup_leave(void) { sim_setup_leaves++; }
 
@@ -181,6 +200,13 @@ int rev5_num_set(int id, int v)
 int rev5_str_get(int id, char *out, int max)
 {
     int l;
+    if (sim_rev5 && id >= 7 && id <= 12) {          /* WebDAV: имя; пароль и ключ пусты; соль */
+        const char *s = id == 7 ? (dv_uset ? dv_u : sim_dav_user) : id == 12 ? sim_key_salt : "";
+        l = (int)strlen(s);
+        if (l > max) l = max;
+        memcpy(out, s, (size_t)l);
+        return l;
+    }
     if (sim_rev5 && id >= 4 && id <= 6) {          /* Wi-Fi: имя — заданное или сохранённое, пароль пуст */
         const char *s = id != 4 ? "" : wf_have ? wf_ssid : sim_wifi_ssid;
         l = (int)strlen(s);
@@ -198,6 +224,27 @@ int rev5_str_set(int id, const char *name, int len)
 {
     const char *ext = id < 2 ? ".edd" : ".fdd";
     int i;
+    if (sim_rev5 && id == 7) {
+        if (len < 1 || len > 31) return -1;
+        memcpy(dv_u, name, (size_t)len); dv_u[len] = 0; dv_uset = 1;
+        return 0;
+    }
+    if (sim_rev5 && (id == 8 || id == 9)) {
+        if (len < 0) return -1;
+        if (id == 8) dv_plen = 0;
+        if (dv_plen + len > 63) return -1;
+        memcpy(dv_p + dv_plen, name, (size_t)len);
+        dv_plen += len; dv_p[dv_plen] = 0; dv_pset = 1;
+        return 0;
+    }
+    if (sim_rev5 && (id == 10 || id == 11)) {
+        if (len < 0) return -1;
+        if (id == 10) ky_len = 0;
+        if (ky_len + len > 32) return -1;
+        memcpy(ky + ky_len, name, (size_t)len);
+        ky_len += len; ky[ky_len] = 0;
+        return 0;
+    }
     if (sim_rev5 && id >= 4 && id <= 6) {
         if (len < 0 || (id == 4 && (len < 1 || len > 32))) return -1;
         if (id == 4) { memcpy(wf_ssid, name, (size_t)len); wf_ssid[len] = 0; wf_have = 1; wf_plen = 0; wf_pass[0] = 0; return 0; }

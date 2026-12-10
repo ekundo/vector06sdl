@@ -46,7 +46,7 @@ typedef struct {
     uint8_t dev_off;    /* DEV_*: 1 — устройство не отвечает на шине */
     uint8_t fdc_rdy;    /* готовность ВГ93: 0 контакт 34, 1 по индексу, 2 всегда */
     uint8_t fdc_pc;     /* предкомпенсация: 3..0 шаги по 62,5 нс, 4 — с 44-й дорожки */
-    uint8_t vga60;      /* 1 — VGA 60 Гц 720x900 (по умолчанию), 2 — 60 Гц 640x1024 (5:4,
+    uint8_t vga60;      /* 1 — VGA 60 Гц 720x900, 2 — 60 Гц 640x1024 (по умолчанию, 5:4,
                            rev5), 0 — 50 Гц с привязкой к машине (rev5 — 5:4 для
                            перешитых мониторов, rev4 — 576p) */
     uint8_t vi53_off;   /* 1 — эмуляция ВИ53 выключена, звук даёт сама машина */
@@ -105,15 +105,14 @@ typedef struct {
  * 800x600@50 не стандарт, мониторы его не берут (HP L1908w на первой rev4 —
  * «Out of Range»). Сохранённая запись любой версии несёт vga60 сама, выбор
  * хозяина при обновлении не трогается. */
-#define BOARD_SETTINGS_DEFAULT { 0, 1, 0, 1, 0, BOOT_ROM, 0, 1, { 15, 15, 15, 15, 15, 15, 15, 15 }, 0, 0, \
+#define BOARD_SETTINGS_DEFAULT { 0, 1, 0, 2, 0, BOOT_ROM, 0, 1, { 15, 15, 15, 15, 15, 15, 15, 15 }, 0, 0, \
       { BD_KVAZ, BD_KVAZ2, BD_HDD, BD_FDD, BD_NET, BD_ROMMOD, BD_TAPE }, BOARD_KEYMAP_DEFAULT }
 
-/* Как у загрузчика ImproverX и нашего boots: F1 магнитофон, F2 винт, F1+F2 дисковод,
- * F1+F3 сеть, F5 МППЗУ; остальные сочетания ничего не меняют. */
+/* Заводские: F1 магнитофон, F2 винт, F3 дисковод; остальные сочетания ничего не меняют. */
 #define BOARD_KEYMAP_DEFAULT { \
-    BD_TAPE, BD_HDD, BD_FDD, BD_NONE, BD_NET, \
+    BD_TAPE, BD_HDD, BD_NONE, BD_FDD, BD_NONE, \
     BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, \
-    BD_ROMMOD, \
+    BD_NONE, \
     BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, \
     BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE }
 
