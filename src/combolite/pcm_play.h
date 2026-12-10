@@ -223,6 +223,9 @@ long pcm_slot_room(int k);
  * винт (загрузка: эффектов нет). */
 void pcm_game_ahead(int n);
 int  pcm_slot_append_buf(int k, const uint8_t *d, int n);
+/* Тестовый звук для настройки (rev5): 0,4 с меандра 500 Гц в одном канале, другой тихий. Ячейка 63 (настройка
+ * идет без игры). 0 — пошло. Только из задачи проигрывателя. */
+int  pcm_test_tone(int right);
 /* Событие в журнал проигрывателя (pcm_event): op 0x300 — копировщик. */
 void pcm_event_add(unsigned op, unsigned a, unsigned b);
 /* Отладка: готовый файл — ячейка-файл k, и пуск. */

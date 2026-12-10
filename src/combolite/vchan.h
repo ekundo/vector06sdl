@@ -186,6 +186,7 @@
 #define VOP_WIFI        0x14
 #define VOP_DAV         0x15
 #define VOP_KEY         0x16
+#define VOP_TONE        0x17        /* rev5: тестовый звук PCM, один байт: 0 левый канал, 1 правый (SETUP.COM, ВК на строке громкости) */
 #define VCHAN_PATH      96          /* знаков пути в ENAME 0 и FFh */
 
 #define VS_OK           0

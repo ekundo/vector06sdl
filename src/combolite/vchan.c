@@ -68,6 +68,7 @@ __attribute__((weak)) void rev5_file_rescan(int kind) { (void)kind; }
 __attribute__((weak)) int rev5_wifi_apply(void) { return -1; }
 __attribute__((weak)) int rev5_dav_apply(void) { return -1; }
 __attribute__((weak)) int rev5_key_apply(void) { return -1; }
+__attribute__((weak)) int rev5_pcm_tone(int right) { (void)right; return -1; }
 __attribute__((weak)) int rev5_file_name(int kind, int i, char *out, int max)
 { (void)kind; (void)i; (void)out; (void)max; return -1; }
 /* Вход в настройку платы по АР2 (hdd_esp.c): сохранить квазидиск и поставить в него
@@ -479,6 +480,11 @@ static void handle(void)
         if (!rev5_present()) { reply(VS_OP, 0, 0); return; }
         if (len) { reply(VS_LEN, 0, 0); return; }
         reply((op == VOP_DAV ? rev5_dav_apply() : rev5_key_apply()) == 0 ? VS_OK : VS_VALUE, 0, 0);
+        return;
+    case VOP_TONE:
+        if (!rev5_present()) { reply(VS_OP, 0, 0); return; }
+        if (len != 1 || data[0] > 1) { reply(VS_LEN, 0, 0); return; }
+        reply(rev5_pcm_tone(data[0]) == 0 ? VS_OK : VS_VALUE, 0, 0);
         return;
     case VOP_SETUPX:
         if (len) { reply(VS_LEN, 0, 0); return; }

@@ -1193,6 +1193,36 @@ long pcm_slot_room(int k)
     return slot[k].size > have ? slot[k].size - have : 0;
 }
 
+int pcm_test_tone(int right)
+{
+    enum { RATE = 11025, FR = 4410, SZ = 44 + FR * 2, K = 63 };
+    static const uint8_t hd[44] = { 'R','I','F','F', 0,0,0,0, 'W','A','V','E', 'f','m','t',' ', 16,0,0,0, 1,0, 2,0,
+                                    0,0,0,0, 0,0,0,0, 2,0, 8,0, 'd','a','t','a', 0,0,0,0 };
+    uint8_t *w = malloc(SZ);
+    int i, r;
+    if (!w) return -1;
+    memcpy(w, hd, sizeof hd);
+    w[4] = (uint8_t)((SZ - 8) & 255); w[5] = (uint8_t)((SZ - 8) >> 8);
+    w[24] = (uint8_t)(RATE & 255); w[25] = (uint8_t)(RATE >> 8);
+    w[28] = (uint8_t)((RATE * 2) & 255); w[29] = (uint8_t)((RATE * 2) >> 8);
+    w[40] = (uint8_t)((FR * 2) & 255); w[41] = (uint8_t)((FR * 2) >> 8);
+    for (i = 0; i < FR; i++) {
+        w[44 + 2 * i + !!right] = ((i / 11) & 1) ? 228 : 28;
+        w[44 + 2 * i + !right] = 128;
+    }
+    slot_free(K);
+    r = slot_begin(K, SZ);
+    if (!r) r = pcm_slot_append_buf(K, w, SZ);
+    free(w);
+    if (r) return -1;
+    src_close();
+    memset(&src, 0, sizeof src);
+    trk = 0;
+    start(ops.open_mem(ops.ctx, &slot[K].d, &slot[K].len, slot[K].size, &src), 0);
+    if (src_on) playing_slot = K;
+    return err ? -1 : 0;
+}
+
 int pcm_slot_append_buf(int k, const uint8_t *d, int n)
 {
     int r;
