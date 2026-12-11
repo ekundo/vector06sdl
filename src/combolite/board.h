@@ -105,7 +105,7 @@ typedef struct {
  * 800x600@50 не стандарт, мониторы его не берут (HP L1908w на первой rev4 —
  * «Out of Range»). Сохранённая запись любой версии несёт vga60 сама, выбор
  * хозяина при обновлении не трогается. */
-#define BOARD_SETTINGS_DEFAULT { 0, 1, 0, 2, 0, BOOT_ROM, 0, 1, { 15, 15, 15, 15, 15, 15, 15, 15 }, 0, 0, \
+#define BOARD_SETTINGS_DEFAULT { 0, 1, 0, 2, 0, BOOT_VVOD, 0, 1, { 15, 15, 15, 15, 15, 15, 15, 15 }, 0, 0, \
       { BD_KVAZ, BD_KVAZ2, BD_HDD, BD_FDD, BD_NET, BD_ROMMOD, BD_TAPE }, BOARD_KEYMAP_DEFAULT }
 
 /* Заводские: F1 магнитофон, F2 винт, F3 дисковод; остальные сочетания ничего не меняют. */

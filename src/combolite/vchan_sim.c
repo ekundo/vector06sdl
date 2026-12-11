@@ -30,6 +30,7 @@ uint8_t combo_diag(uint8_t sel) { (void)sel; return sim_kvaz(); }
 /* ---------------------------------------------------------- плата */
 static board_settings_t cur = BOARD_SETTINGS_DEFAULT;
 int sim_saves;
+void sim_set_boot(int v) { cur.boot = (uint8_t)v; }     /* для tools/test_setup.py: начальное состояние платы без записи */
 
 /* Порядок загрузки, как board.c: без повторов, после первого BD_NONE одни BD_NONE. */
 static int boot_order_ok(const uint8_t *o)
@@ -154,8 +155,8 @@ static void sim_queue(void)
  * setup_enter и setup_leave только считают вызовы. */
 int sim_rev5;
 int sim_setup_enters, sim_setup_leaves;
-static int  r5n[7] = { 3, 0, 0, 0, 0, 0, 0 };         /* kd_vvod, kd_save (маски дисков), vfd_letter, dav_on, mouse_off, lang, pcm_off */
-static char r5s[4][32] = { "kvaz1.edd", "kvaz2.edd", "", "" };
+static int  r5n[7] = { 0, 0, 0, 0, 0, 0, 0 };         /* kd_vvod, kd_save (маски дисков), vfd_letter, dav_on, mouse_off, lang, pcm_off */
+static char r5s[4][32] = { "", "", "", "" };
 static char r5l[3][64][32];                      /* списки: 0 — .edd, 1 — .fdd, 2 — сети Wi-Fi */
 static int  r5c[3];
 static char wf_ssid[33], wf_pass[64];           /* Wi-Fi: заданное, ждёт WIFI */
@@ -174,6 +175,7 @@ void sim_r5_list(int kind, const char *name) { if (r5c[kind] < 64) snprintf(r5l[
 int  sim_r5_num(int id) { return r5n[id]; }
 void sim_r5_setnum(int id, int v) { r5n[id] = v; }
 const char *sim_r5_str(int id) { return r5s[id]; }
+void sim_r5_setstr(int id, const char *s) { snprintf(r5s[id], 32, "%s", s); }
 int rev5_dav_apply(void)
 {
     if (!dv_uset || !dv_pset || !dv_u[0] || !dv_p[0]) return -1;
