@@ -23,6 +23,7 @@
 // Палитра и бордюр на VGA идут по лучу, как без режима: снимок хранит только байты и прокрутку.
 #include <cstdint>
 #include <cstring>
+#include <vector>
 #include "blit/blit_host.h"
 
 struct VgaDbuf {
@@ -48,6 +49,8 @@ struct VgaDbuf {
     uint8_t half[2][0x8000];         // половины платы (по строкам; раскладка Memory::bytes: (адрес<<2)|план)
     uint8_t strict[2][0x8000];       // снимок в момент OUT (exact = false)
     uint8_t snap_scroll[2] = {0xff, 0xff};
+    uint8_t snap_hscroll[2] = {0, 0};        // порт 3Bh, взят в снимок вместе с прокруткой 03h
+    int hscroll_now = 0, beam_hscroll = 0;
     bool snap_m512[2] = {false, false};      // режим 512 «Вектора» (порт 02h, разряд 4) в момент снимка
     bool m512_now = false;
     bool snap_full[2] = {true, true};// половина целиком грязная (после входа)
@@ -113,6 +116,7 @@ struct VgaDbuf {
         snap_full[0] = snap_full[1] = true;
         lsnap_on[0] = lsnap_on[1] = false;
         snap_scroll[0] = snap_scroll[1] = 0xff;
+        snap_hscroll[0] = snap_hscroll[1] = 0; hscroll_now = beam_hscroll = 0;
         snap_m512[0] = snap_m512[1] = false; m512_now = false;
         beam_scroll = 0xff; last_line = -1; scroll_now = 0xff;
     }
@@ -140,6 +144,7 @@ struct VgaDbuf {
         snap_m512[q] = m512_now;
         if (layer_on) blit.snapshot(lsnap[q]);
         snap_scroll[q] = (uint8_t)scroll_now;
+        snap_hscroll[q] = (uint8_t)hscroll_now;
         memcpy(strict[q], ram + 0x8000, 0x8000);
         phase = 1; row = 0; row_at = t; cur_rows = 0;
         if (!busy_from) busy_from = t + 1;
@@ -215,15 +220,15 @@ struct VgaDbuf {
     }
 
     // каждую команду (Board::single_step): проход снимка по строкам; строки VGA без режима -- по лучу
-    void step(uint64_t cycles, int raster_line, int scroll, bool m512 = false)
+    void step(uint64_t cycles, int raster_line, int scroll, bool m512 = false, int hscroll = 0)
     {
         m512_now = m512;
-        now = cycles; scroll_now = scroll;
+        now = cycles; scroll_now = scroll; hscroll_now = hscroll;
         if (phase) update();
         if (blit_setup) blit.advance(now);
         if (raster_line == last_line) return;
         last_line = raster_line;
-        if (raster_line == 40) beam_scroll = scroll;
+        if (raster_line == 40) { beam_scroll = scroll; beam_hscroll = hscroll; }
         if (raster_line >= 40 && raster_line < 296) {
             int y = raster_line - 40, r = (beam_scroll - y) & 0xff;
             for (int c = 0; c < 32; ++c) memcpy(&beam[y][c * 4], ram + 0x8000 + (((c << 8) | r) << 2), 4);
@@ -260,18 +265,72 @@ struct VgaDbuf {
                 row_ = tmp;
             } else row_ = beam_done[y];
             const uint8_t * lr = lay ? lay + r * BLIT_ROW_BYTES : nullptr;
+            uint8_t dots[256];                       // точки строки памяти, по порядку
             for (int c = 0; c < 32; ++c) {
                 uint8_t p0 = row_[c * 4], p1 = row_[c * 4 + 1], p2 = row_[c * 4 + 2], p3 = row_[c * 4 + 3];
                 if (lr) {                            // свод: (процессор & ~маска) | блиттер
                     p0 = BlitHost::merge(p0, lr, c, 0); p1 = BlitHost::merge(p1, lr, c, 1);
                     p2 = BlitHost::merge(p2, lr, c, 2); p3 = BlitHost::merge(p3, lr, c, 3);
                 }
-                for (int b = 7; b >= 0; --b) {
-                    uint8_t i4 = (uint8_t)(((p0 >> b) & 1) << 3 | ((p1 >> b) & 1) << 2 | ((p2 >> b) & 1) << 1 | ((p3 >> b) & 1));
-                    if (!w512) *idx++ = i4;
-                    else if (m512) { *idx++ = i4 & 3; *idx++ = i4 & 12; }
-                    else { *idx++ = i4; *idx++ = i4; }
-                }
+                for (int b = 7; b >= 0; --b)
+                    dots[c * 8 + 7 - b] = (uint8_t)(((p0 >> b) & 1) << 3 | ((p1 >> b) & 1) << 2 | ((p2 >> b) & 1) << 1 | ((p3 >> b) & 1));
+            }
+            // порт 3Bh: точка экрана x -- точка памяти (x + n) mod 256 (в режиме 512 -- пары, то же n)
+            int hs = snap ? snap_hscroll[par] : beam_hscroll;
+            for (int x = 0; x < 256; ++x) {
+                uint8_t i4 = dots[(x + hs) & 255];
+                if (!w512) *idx++ = i4;
+                else if (m512) { *idx++ = i4 & 3; *idx++ = i4 & 12; }
+                else { *idx++ = i4; *idx++ = i4; }
+            }
+        }
+    }
+
+    // ПАЛИТРА ПО ЛУЧУ. Плата пишет в журнал записи машины в порт 0Ch по строкам растра, и проигрыватель VGA
+    // применяет их при показе (hdl/vid_rec.v, vid_play.v): мультиколор виден и на VGA. Модель копит те же записи
+    // за кадр растра: время T = строка * 768 + raster_pixel шага, байт и цвет; запись вне картинки идёт в ячейку
+    // бордюра (cell), в картинке -- в ячейку той точки VGA, что рисуется в этом месте (cell узнаёт colorize).
+    struct PalEv { uint32_t t; uint8_t cell, raw; bool pic; uint32_t col; };
+    std::vector<PalEv> ev_cur, ev_done;
+    uint8_t st_cur_raw[16] = {}, st_done_raw[16] = {};
+    uint32_t st_cur_col[16] = {}, st_done_col[16] = {};
+    bool pal_have = false;
+    static const int PIC_L0 = 40, PIC_X0 = 24 + 128;   // строка и raster_pixel (с поправкой 24) первой точки картинки
+    void pal_event(int line, int pix, int cell, uint8_t raw, uint32_t col)
+    {
+        int x = pix - PIC_X0;
+        bool pic = line >= PIC_L0 && line < PIC_L0 + 256 && x >= 0 && x < 512;
+        ev_cur.push_back({(uint32_t)(line * 768 + pix), (uint8_t)cell, raw, pic, col});
+    }
+    // конец кадра растра: события и палитра в его начале уходят в «готовый» кадр, который покажет compose
+    void pal_wrap(const uint8_t * raw, const uint32_t * col)
+    {
+        ev_done.swap(ev_cur); ev_cur.clear();
+        memcpy(st_done_raw, st_cur_raw, 16); memcpy(st_done_col, st_cur_col, sizeof(st_done_col));
+        memcpy(st_cur_raw, raw, 16); memcpy(st_cur_col, col, sizeof(st_cur_col));
+        pal_have = true;
+    }
+    // цвета точек кадра idx (512 x 256, как render512) с палитрой по лучу. raw -- байты BBGGGRRR (можно nullptr),
+    // col -- цвета в формате палитры эмулятора; cur_* -- палитра сейчас (без записей -- как есть)
+    void colorize(const uint8_t * idx, uint32_t * col, uint8_t * raw, const uint8_t * cur_raw, const uint32_t * cur_col)
+    {
+        uint8_t pr[16]; uint32_t pc[16];
+        const std::vector<PalEv> * ev = &ev_done;
+        if (pal_have) { memcpy(pr, st_done_raw, 16); memcpy(pc, st_done_col, sizeof pc); }
+        else { memcpy(pr, cur_raw, 16); memcpy(pc, cur_col, sizeof pc); ev = nullptr; }
+        size_t k = 0, n = ev ? ev->size() : 0;
+        auto apply = [&](const PalEv & e) {
+            int cell = e.cell;
+            if (e.pic) cell = idx[(e.t / 768 - PIC_L0) * 512 + (e.t % 768 - PIC_X0)];
+            pr[cell & 15] = e.raw; pc[cell & 15] = e.col;
+        };
+        for (int y = 0; y < 256; ++y) {
+            uint32_t lt = (uint32_t)((PIC_L0 + y) * 768 + PIC_X0);
+            for (int x = 0; x < 512; ++x) {
+                while (k < n && (*ev)[k].t <= lt + x) apply((*ev)[k++]);
+                uint8_t i = idx[y * 512 + x] & 15;
+                col[y * 512 + x] = pc[i];
+                if (raw) raw[y * 512 + x] = pr[i];
             }
         }
     }
@@ -279,16 +338,18 @@ struct VgaDbuf {
     // кадр VGA на место картинки телевизионного кадра (основное окно оболочки показывает VGA): px -- кадр TV
     // W x H в формате палитры pal (io.Palette), рамка border точек слева; строка кадра ty = строка растра - (312 - H),
     // картинка -- строки растра 40..295, по 512 точек (кадр VGA 512, в режиме 256 точка VGA -- две)
-    void compose(uint32_t * px, int W, int H, int border, const uint32_t * pal)
+    void compose(uint32_t * px, int W, int H, int border, const uint32_t * pal, const uint8_t * rawpal)
     {
         static uint8_t idx[512 * 256];
+        static uint32_t cols[512 * 256];
         render512(idx);
+        colorize(idx, cols, nullptr, rawpal, pal);
         for (int y = 0; y < 256; ++y) {
             int ty = 40 + y - (312 - H);
             if (ty < 0 || ty >= H) continue;
             uint32_t * d = px + (size_t)ty * W + border;
-            const uint8_t * s = idx + y * 512;
-            for (int x = 0; x < 512 && border + x < W; ++x) d[x] = pal[s[x]];
+            const uint32_t * s = cols + y * 512;
+            for (int x = 0; x < 512 && border + x < W; ++x) d[x] = s[x];
         }
     }
 };

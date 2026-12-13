@@ -1416,5 +1416,7 @@ void vga_compose_godot(uint8_t * dst)
     if (!g_vga.present) return;
     uint32_t pal[16];
     for (int i = 0; i < 16; ++i) pal[i] = io.Palette(i);
-    g_vga.compose((uint32_t *)dst, Options.screen_width, Options.screen_height, Options.border_width, pal);
+    uint8_t raw[16];
+    for (int i = 0; i < 16; ++i) raw[i] = io.combo.rawpal[i];
+    g_vga.compose((uint32_t *)dst, Options.screen_width, Options.screen_height, Options.border_width, pal, raw);
 }

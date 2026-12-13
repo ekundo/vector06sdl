@@ -1,3 +1,4 @@
+#include "vga_dbuf.h"
 #include "globaldefs.h"
 #include "filler.h"
 
@@ -184,6 +185,7 @@ int PixelFiller::fill1(int clocks, int commit_time, int commit_time_pal, bool up
             this->io.commit(); // regular i/o writes (border index); test: bord2
         }
         if (clk == commit_time_pal) {
+            this->io.pal_line = this->raster_line; this->io.pal_pix = this->raster_pixel;
             this->io.commit_palette(index); // palette writes; test: bord2
         }
         if (this->visible) {
@@ -220,6 +222,7 @@ int PixelFiller::fill1(int clocks, int commit_time, int commit_time_pal, bool up
         this->io.commit(); // regular i/o writes (border index); test: bord2
     }
     if (clk == commit_time_pal) {
+        this->io.pal_line = this->raster_line; this->io.pal_pix = this->raster_pixel;
         this->io.commit_palette(index); // palette writes; test: bord2
     }
 
@@ -242,6 +245,11 @@ void PixelFiller::advanceLine(bool updateScreen) {
     this->visible = this->visible || 
         (updateScreen && this->raster_line == this->first_visible_line);
     if (this->raster_line == 312) {
+        if (g_vga.present) {                           // палитра по лучу для VGA (vga_dbuf.h): кадр растра закончен
+            uint8_t raw[16]; uint32_t col[16];
+            for (int i = 0; i < 16; ++i) { raw[i] = this->io.combo.rawpal[i]; col[i] = this->io.Palette(i); }
+            g_vga.pal_wrap(raw, col);
+        }
         extern unsigned long g_vframe; ++g_vframe;     // кадры растра (журнал V06X_VLOG)
         this->raster_line = 0;
         this->visible = false; // blanking starts

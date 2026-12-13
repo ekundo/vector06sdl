@@ -426,6 +426,7 @@ public:
         }
     }
 
+    int pal_line = 0, pal_pix = 0;      // растр на момент записи палитры (filler), для журнала VGA
     void commit_palette(int index) 
     {
         int w8 = this->palettebyte;
@@ -440,6 +441,7 @@ public:
 
             this->palette[index] = rgb2pixelformat(r,g,b);
             this->combo.rawpal[index & 15] = (uint8_t)w8;     // TERM.COM вернёт её на выходе
+            if (g_vga.present) g_vga.pal_event(this->pal_line, this->pal_pix, index & 15, (uint8_t)w8, this->palette[index]);
             //printf("commit palette: %02x = %02x\n", index, this->palette[index]);
             this->palettebyte = -1;
         }

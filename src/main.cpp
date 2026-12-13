@@ -298,14 +298,21 @@ int main(int argc, char ** argv)
                 static uint8_t idx[256 * 256];
                 g_vga.render(idx);
                 char name[1024]; snprintf(name, sizeof name, "%s/vga%06d.ppm", Options.vga_dump.c_str(), f);
-                if (FILE * o = fopen(name, "wb")) {
-                    fprintf(o, "P6\n256 256\n255\n");
-                    for (int i = 0; i < 256 * 256; ++i) {
-                        uint8_t w = io.combo.rawpal[idx[i]];       // байт палитры Вектора: BBGGGRRR
-                        uint8_t rgb[3] = { (uint8_t)((w & 7) * 255 / 7), (uint8_t)((w >> 3 & 7) * 255 / 7), (uint8_t)((w >> 6) * 255 / 3) };
-                        fwrite(rgb, 1, 3, o);
+                {   // кадр VGA 512x256 с палитрой по лучу (мультиколор), как в окне
+                    static uint8_t i5[512 * 256], raw5[512 * 256];
+                    static uint32_t col5[512 * 256];
+                    uint32_t cp[16]; for (int i = 0; i < 16; ++i) cp[i] = io.Palette(i);
+                    g_vga.render512(i5);
+                    g_vga.colorize(i5, col5, raw5, io.combo.rawpal, cp);
+                    if (FILE * o = fopen(name, "wb")) {
+                        fprintf(o, "P6\n512 256\n255\n");
+                        for (int i = 0; i < 512 * 256; ++i) {
+                            uint8_t w = raw5[i];       // байт палитры Вектора: BBGGGRRR
+                            uint8_t rgb[3] = { (uint8_t)((w & 7) * 255 / 7), (uint8_t)((w >> 3 & 7) * 255 / 7), (uint8_t)((w >> 6) * 255 / 3) };
+                            fwrite(rgb, 1, 3, o);
+                        }
+                        fclose(o);
                     }
-                    fclose(o);
                 }
                 snprintf(name, sizeof name, "%s/vga%06d.idx", Options.vga_dump.c_str(), f);   // индексы цветов 256x256
                 if (FILE * o = fopen(name, "wb")) { fwrite(idx, 1, sizeof idx, o); fclose(o); }
