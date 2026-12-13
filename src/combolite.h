@@ -89,6 +89,16 @@ public:
         g_pcm_on = true;
     }
     int  pcm_in() { return pcm ? pcm_host_in() : 0xff; }
+    // КОПИРОВЩИК (порт 3Eh, doc/COPY.md платы): винт -> ячейка проигрывателя. Секторы -- с образа винта
+    // v06x (read_sector), блок параметров -- из ОЗУ, как у длинных команд 3Ch. Ядро -- combolite/cpy.c.
+    int  cpy_in() { return pcm ? pcm_host_cpy_in() : 0xff; }
+    void cpy_out(int v) { if (pcm) pcm_host_cpy_out((uint8_t)v); }
+    void set_hdd(std::function<int(uint32_t, uint8_t *)> rd)
+    {
+        static std::function<int(uint32_t, uint8_t *)> fn;
+        fn = rd;
+        pcm_host_set_hdd([](void *, uint32_t lba, uint8_t * buf) -> int { return fn ? fn(lba, buf) : -1; }, nullptr);
+    }
     // V06X_PCMLOG=путь: время (мс от запуска) и байт каждой записи в 3Ch -- промежутки между пинками сторожа
     void pcm_out(int v)
     {

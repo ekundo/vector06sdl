@@ -61,6 +61,7 @@ public:
         mem = &this->kvaz;
         combo.enable([]() -> uint8_t { return mem->get_last_control(); });
         combo.enable_pcm(mem, Options.combolite_music);
+        combo.set_hdd([this](uint32_t lba, uint8_t * buf) -> int { return this->hdd.read_sector(lba, buf); });
         // подставной загрузчик, вход в настройку по АР2, настройки платы между запусками;
         // для оболочки Godot -- переменные окружения COMBOLITE_BOOT (rom|power|vvod), COMBOLITE_SD
         int boot = Options.combolite_boot;
@@ -204,6 +205,9 @@ public:
                 break;
             case 0x3c:                                   // ComboLite rev5: почта проигрывателя PCM
                 result = this->combo.pcm_in();
+                break;
+            case 0x3e:                                   // ComboLite rev5: копировщик винт -> проигрыватель
+                result = this->combo.cpy_in();
                 break;
             case 0x3d:                                   // ComboLite rev5: громкость источников смесителя
                 result = this->combo.mix_in();
@@ -392,6 +396,9 @@ public:
                 break;
             case 0x3c:                                   // ComboLite rev5: почта проигрывателя PCM
                 this->combo.pcm_out(w8);
+                break;
+            case 0x3e:                                   // ComboLite rev5: копировщик винт -> проигрыватель
+                this->combo.cpy_out(w8);
                 break;
             case 0x3d:                                   // ComboLite rev5: громкость источников смесителя
                 this->combo.mix_out(w8);

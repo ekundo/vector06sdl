@@ -34,7 +34,7 @@ git -C "$FW" log -1 --format='%H' > "$HERE/FW_VERSION" 2>/dev/null || true
 # проигрыватель PCM (порт 3Ch) -- есть только в fw rev5 и новее; иначе остаётся прежний.
 # pcm_host.c и pcm_host.h -- не отсюда: это модель ПЛИС и задачи ESP, общая с Emu80
 if [ -f "$FW/pcm_play.c" ]; then
-    for f in pcm_play.c pcm_play.h pcm_src.c pcm_src.h pcm_mp3.c pcm_mod.c; do
+    for f in pcm_play.c pcm_play.h pcm_src.c pcm_src.h pcm_mp3.c pcm_mod.c cpy.c cpy.h; do
         cp "$FW/$f" "$HERE/$f"
     done
     mkdir -p "$HERE/vendor/minimp3" "$HERE/vendor/micromod"

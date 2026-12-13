@@ -191,11 +191,19 @@ godot_variant V06X_Init(godot_object* p_instance, void* p_method_data,
     io.enable_combolite();
     board.hooks.device_frame = []() { io.combo.frame(board.get_frame_no()); cmd_tap_frame(); };
     board.hooks.after_reset = [v](bool rom) { v->autostart_armed = rom && Options.autostart; };
-    // ComboLite rev5: двойной буфер VGA (порт 3Fh, src/vga_dbuf.h). V06X_VGA=1 -- плата есть, основное окно
-    // показывает её кадр VGA вместо телевизионного; V06X_VGA_EXACT=1 -- картинка по строкам, как у платы
-    if (const char * e = getenv("V06X_VGA")) if (*e == '1') {
-        g_vga.present = true; g_vga.ram = memory.buffer();
-        const char * x = getenv("V06X_VGA_EXACT"); g_vga.exact = x && *x == '1';
+    // ComboLite rev5: двойной буфер VGA и блиттер ESP (порт 3Fh, src/vga_dbuf.h). По умолчанию плата есть, основное
+    // окно показывает её кадр VGA (слой блиттера поверх экрана) вместо телевизионного; TEST.COM платы тогда видит
+    // порты 3Fh и 3Eh. V06X_VGA=0 -- как раньше (порта нет, картинка телевизионная); V06X_BLIT=0 -- только двойной
+    // буфер без блиттера; V06X_VGA_EXACT=1 -- картинка по строкам, как у платы
+    {
+        const char * e = getenv("V06X_VGA");
+        if (!e || *e != '0') {
+            g_vga.present = true; g_vga.ram = memory.buffer();
+            const char * b = getenv("V06X_BLIT");
+            g_vga.blitter = !b || *b != '0';
+            g_vga.blit.esp_alive = g_vga.blitter;
+            const char * x = getenv("V06X_VGA_EXACT"); g_vga.exact = x && *x == '1';
+        }
     }
 
     // включение: при настройке boot = подставной загрузчик машина стартует с него (setuphost.h)

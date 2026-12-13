@@ -29,6 +29,13 @@ typedef int (*pcm_host_mem_fn)(void *ctx, uint16_t a, uint8_t *dst, int n);
  * платы: дорожка N -- N-й по алфавиту файл WAV, MP3 или MOD), NULL -- дорожек
  * нет, работают только ячейки (длинные команды). */
 void    pcm_host_init(const char *music_dir, pcm_host_mem_fn mem, void *ctx);
+/* Копировщик (порт 3Eh, doc/COPY.md платы): сектор винта, который видит «Вектор» в
+ * портах 50h-58h; 0 -- прочитан. Без него копирование отвечает ошибкой. */
+typedef int (*pcm_host_sec_fn)(void *ctx, uint32_t lba, uint8_t *buf);
+void    pcm_host_set_hdd(pcm_host_sec_fn fn, void *ctx);
+uint8_t pcm_host_cpy_in(void);                  /* чтение порта 3Eh */
+void    pcm_host_cpy_out(uint8_t v);            /* запись в порт 3Eh */
+
 void    pcm_host_reset(void);                   /* сброс машины: стоп, почта пуста */
 
 uint8_t pcm_host_in(void);                      /* чтение порта 3Ch */

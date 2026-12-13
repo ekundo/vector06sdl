@@ -2,6 +2,7 @@
 #include "pcm_host.h"
 #include "pcm_play.h"
 #include "pcm_src.h"
+#include "cpy.h"
 
 #include <dirent.h>
 #include <stdio.h>
@@ -54,6 +55,61 @@ static int x_ring(void *c, int b, const uint8_t *d)
     (void)c;
     memcpy(ring + (size_t)(b & (PCM_NBLK - 1)) * PCM_BLK, d, PCM_BLK);
     return 0;
+}
+
+/* ------------------------------------------ копировщик (hdl/pcm.v mbox, fw/cpy.c) */
+/* Порт 3Eh: почта и состояние, как у 3Ch. Ядро -- fw/cpy.c, то же, что на плате: блок
+ * параметров читает из ОЗУ «Вектора», секторы -- с винта (cpy_read, на плате задача чтения),
+ * байты дописывает в ячейку проигрывателя (cpy_tick, задача проигрывателя). */
+static uint8_t  cmb, cfull;                     /* почта копировщика */
+static uint8_t  cctl;                           /* состояние для «Вектора» от ESP */
+static pcm_host_sec_fn sec_fn;
+static void           *sec_ctx;
+static cpy_sec_t       cq[32];                  /* очередь секторов, как у rev5 (PSRAM) */
+static uint32_t        host_ms;                 /* время ESP по отсчётам выхода, мс */
+static unsigned        ms_acc;
+
+uint8_t pcm_host_cpy_in(void)
+{
+    if (!on) return 0xFF;
+    return (uint8_t)((cctl & 0xFE) | cfull);
+}
+
+void pcm_host_cpy_out(uint8_t v)
+{
+    if (!on) return;
+    cmb = v; cfull = 1;
+}
+
+static int c_xchg(void *c, uint8_t ctl, int *mail)
+{
+    (void)c;
+    *mail = cfull ? cmb : -1;
+    cfull = 0;
+    cctl = ctl;
+    return 0;
+}
+
+static int c_sec_read(void *c, uint32_t lba, uint8_t *buf)
+{
+    (void)c;
+    return sec_fn ? sec_fn(sec_ctx, lba, buf) : -1;
+}
+
+static int c_mem_read(void *c, uint16_t a, uint8_t *dst, int n)
+{
+    (void)c;
+    if (!mem_fn || (long)a + n > 0x10000L) return -1;
+    return mem_fn(mem_ctx, a, dst, n);
+}
+
+static long c_slot_room(void *c, int k) { (void)c; return pcm_slot_room(k); }
+static int  c_slot_append(void *c, int k, const uint8_t *d, int n) { (void)c; return pcm_slot_append_buf(k, d, n); }
+static uint32_t c_ms(void *c) { (void)c; return host_ms; }
+
+void pcm_host_set_hdd(pcm_host_sec_fn fn, void *ctx)
+{
+    sec_fn = fn; sec_ctx = ctx;
 }
 
 /* ------------------------------------------ задача ESP (fw/hdd_esp.c) */
@@ -112,6 +168,12 @@ void pcm_host_init(const char *music_dir, pcm_host_mem_fn m, void *c)
     on = 1;
     pcm_host_reset();
     pcm_init(&ops);
+    {
+        static const cpy_ops_t cops = { c_sec_read, c_mem_read, c_slot_room, c_slot_append, c_xchg, 0, 0, c_ms, 0 };
+        cmb = cfull = cctl = 0;
+        cpy_init(&cops, cq, sizeof cq / sizeof cq[0]);
+        cpy_enable(1);
+    }
 }
 
 void pcm_host_reset(void)
@@ -119,6 +181,8 @@ void pcm_host_reset(void)
     if (!on) return;
     if (pcm_state() & PCM_ST_PLAY) pcm_command(0x00);
     mb = full = 0;
+    cfull = 0;
+    cpy_reset();                                /* копирование долой, ошибка в разряд 4 */
     until_tick = 0;
 }
 
@@ -134,11 +198,16 @@ static int16_t dc_block(int k, int x)
 void pcm_host_step(int16_t *l, int16_t *r)
 {
     if (!on) { *l = *r = 0; return; }
+    ms_acc += 1000;
+    if (ms_acc >= PCM_HOST_RATE) { ms_acc -= PCM_HOST_RATE; host_ms++; }
     if (--until_tick <= 0) {
         /* как pcm_task: идёт почта или режим игры -- раз в 1 мс, играет -- 5 мс,
          * тишина -- 20 мс */
         int s = pcm_tick(8);
-        period = s == 2 ? PCM_HOST_RATE / 1000 : s == 1 ? PCM_HOST_RATE / 200 : PCM_HOST_RATE / 50;
+        int c;
+        cpy_read();                             /* задача чтения копировщика: секторы в очередь */
+        c = cpy_tick(8);                        /* почта 3Eh и очередь -> ячейка */
+        period = (s == 2 || c > 0) ? PCM_HOST_RATE / 1000 : s == 1 ? PCM_HOST_RATE / 200 : PCM_HOST_RATE / 50;
         until_tick = period;
     }
     /* ПЛИС: играть, пока указатель не дошёл до границы; иначе держать последний */

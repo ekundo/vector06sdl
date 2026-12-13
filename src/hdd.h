@@ -156,6 +156,15 @@ public:
         return file != nullptr;
     }
 
+    // Сектор образа для копировщика платы (порт 3Eh): мимо регистров ATA, позицию файла каждая
+    // операция ATA задаёт сама (seek), так что чтение в середине обмена его не портит.
+    // 0 -- прочитан, -1 -- нет образа или сектор за концом.
+    int read_sector(uint32_t lba, uint8_t * out)
+    {
+        if (!file || (long)lba >= sectors || fseek(file, (long)lba * 512, SEEK_SET) != 0) return -1;
+        return fread(out, 1, 512, file) == 512 ? 0 : -1;
+    }
+
     uint8_t read(int reg)
     {
         if (!file) return 0xff;
