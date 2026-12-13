@@ -17,7 +17,8 @@ done
 # vchan_sim.c считает вызовы setup_enter/setup_leave; здесь их настоящие версии (setuphost.c),
 # поэтому счётчики делаем слабыми символами. music.c в vchan_sim.c включён, а не собирается отдельно.
 sed -i.bak -e 's/^void setup_enter(void) {/__attribute__((weak)) void setup_enter(void) {/' \
-           -e 's/^void setup_leave(void) {/__attribute__((weak)) void setup_leave(void) {/' "$HERE/vchan_sim.c"
+           -e 's/^void setup_leave(void) {/__attribute__((weak)) void setup_leave(void) {/' \
+           -e 's/^int  setup_enter_file(int slot) {/__attribute__((weak)) int  setup_enter_file(int slot) {/' "$HERE/vchan_sim.c"
 rm -f "$HERE/vchan_sim.c.bak"
 # SETUP.COM и подставной загрузчик BOOTSq.bin -- массивами в setup_blobs.c (setuphost.c)
 ROOT=$(dirname "$FW")
@@ -25,8 +26,9 @@ if [ -f "$ROOT/sw/SETUP.COM" ] && [ -f "$ROOT/hdl/vendor/boots3/BOOTSq.bin" ]; t
     T=$(mktemp -d)
     cp "$ROOT/sw/SETUP.COM" "$T/bh_setup_com"
     cp "$ROOT/hdl/vendor/boots3/BOOTSq.bin" "$T/bh_bootsq"
-    { echo "/* Сгенерировано sync.sh из sw/SETUP.COM и hdl/vendor/boots3/BOOTSq.bin платы. */"
-      (cd "$T" && xxd -i bh_setup_com && xxd -i bh_bootsq) | sed -e 's/^unsigned char/const unsigned char/' -e 's/^unsigned int/const unsigned int/'
+    { echo "/* Сгенерировано sync.sh из sw/SETUP.COM, hdl/vendor/boots3/BOOTSq.bin и sw/TEST.COM платы. */"
+      [ -f "$ROOT/sw/TEST.COM" ] && cp "$ROOT/sw/TEST.COM" "$T/bh_test_com"
+      (cd "$T" && xxd -i bh_setup_com && xxd -i bh_bootsq && { [ -f bh_test_com ] && xxd -i bh_test_com; true; }) | sed -e 's/^unsigned char/const unsigned char/' -e 's/^unsigned int/const unsigned int/'
     } > "$HERE/setup_blobs.c"
     rm -rf "$T"
 fi

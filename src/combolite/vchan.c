@@ -74,6 +74,9 @@ __attribute__((weak)) int rev5_file_name(int kind, int i, char *out, int max)
 /* Вход в настройку платы по АР2 (hdd_esp.c): сохранить квазидиск и поставить в него
  * образ настройки. Слабая заглушка: без hdd_esp.c ничего не делает. */
 __attribute__((weak)) void setup_enter(void) {}
+/* Файл из /sd/rom для клавиши (слот BD_FILE + n в keymap, по умолчанию F5 — TEST.COM): та же подмена квазидиска.
+ * 0 — образ стоит, -1 — нет карты, файла или он не годится: загрузчику отвечают следующим устройством. */
+__attribute__((weak)) int setup_enter_file(int slot) { (void)slot; return -1; }
 /* Выход из настройки (запрос SETUPX): вернуть квазидиск и перезагрузить машину. */
 __attribute__((weak)) void setup_leave(void) {}
 /* Машина грузится без АР2 (BOOTQ, k = 0), а образ настройки еще в квазидиске —
@@ -379,12 +382,16 @@ static int boot_query(uint8_t keys, uint8_t k, int short_q)
     board_settings_t s;
     int r, setup = 0;
 
-    if (k == 0) {
-        if (!(keys & 0x04)) { setup_enter(); setup = 1; }
-        else                   setup_abort();
-    }
     board_get(&s);
     r = board_boot_dev(&s, keys, k);
+    if (k == 0) {
+        if (!(keys & 0x04))     { setup_enter(); setup = 1; }
+        else if (BD_IS_FILE(r)) {
+            if (setup_enter_file(r - BD_FILE) == 0) { setup = 1; r = BD_KVAZ; }   /* файл лежит в квазидиске */
+            else { setup_abort(); r = board_boot_dev(&s, keys, 1); }              /* нет файла: дальше по порядку */
+        }
+        else                    setup_abort();
+    }
     board_kd_swap(r == BD_KVAZ2);                   /* второй квазидиск: плата меняет их местами */
     if (r == BD_KVAZ2) r = BD_KVAZ;
     if (short_q) {
@@ -452,7 +459,7 @@ static void handle(void)
         int cnt, n;
 
         if (!rev5_present()) { reply(VS_OP, 0, 0); return; }
-        if (len != 2 || data[0] > 2) { reply(VS_LEN, 0, 0); return; }
+        if (len != 2 || data[0] > 3) { reply(VS_LEN, 0, 0); return; }
         if (data[0] == 2 && data[1] == 0) rev5_file_rescan(2);     /* сети: обзор эфира — раз за список */
         cnt = rev5_file_count(data[0]);
         r[0] = (uint8_t)(cnt > 255 ? 255 : cnt);

@@ -51,7 +51,7 @@ int board_settings_valid(const board_settings_t *s)
     int i;
 
     for (i = 0; i < (int)sizeof s->keymap; i++)
-        if (s->keymap[i] >= BD_COUNT && s->keymap[i] != BD_NONE) return 0;
+        if (!BD_KEY_OK(s->keymap[i])) return 0;
     return !(s->dev_off & ~DEV_MASK) && s->fdc_rdy <= 2 && s->fdc_pc <= 0x1F
         && s->vga60 <= 2 && s->vi53_off <= 1 && s->boot <= BOOT_VVOD
         && s->fdd_cable <= 3 && s->autostart <= 1 && s->cpy_off <= 1 && s->mouse_left <= 1
@@ -157,8 +157,9 @@ int sim_rev5;
 int sim_setup_enters, sim_setup_leaves;
 static int  r5n[7] = { 0, 0, 0, 0, 0, 0, 0 };         /* kd_vvod, kd_save (маски дисков), vfd_letter, dav_on, mouse_off, lang, pcm_off */
 static char r5s[4][32] = { "", "", "", "" };
-static char r5l[3][64][32];                      /* списки: 0 — .edd, 1 — .fdd, 2 — сети Wi-Fi */
-static int  r5c[3];
+static char r5l[4][64][32];                      /* списки: 0 — .edd, 1 — .fdd, 2 — сети Wi-Fi, 3 — файлы клавиш */
+static int  r5c[4];
+static char kfile[BD_FILES][32] = { "TEST.COM" };  /* слоты файлов клавиш: STRGET/STRSET 13.. */
 static char wf_ssid[33], wf_pass[64];           /* Wi-Fi: заданное, ждёт WIFI */
 static int  wf_have, wf_plen;
 char sim_wifi_ssid[33], sim_wifi_pass[64];      /* что «сохранила» плата (WIFI) */
@@ -170,7 +171,8 @@ char sim_dav_user[32], sim_dav_pass[64], sim_key[33];
 int  sim_dav_applies, sim_key_applies;
 const char *sim_key_salt = "0123456789abcdef";
 
-void sim_r5_clear(void) { r5c[0] = r5c[1] = r5c[2] = 0; }
+void sim_r5_clear(void) { r5c[0] = r5c[1] = r5c[2] = r5c[3] = 0; }
+const char *sim_kfile(int i) { return kfile[i]; }
 void sim_r5_list(int kind, const char *name) { if (r5c[kind] < 64) snprintf(r5l[kind][r5c[kind]++], 32, "%s", name); }
 int  sim_r5_num(int id) { return r5n[id]; }
 void sim_r5_setnum(int id, int v) { r5n[id] = v; }
@@ -190,6 +192,7 @@ int rev5_key_apply(void)
     return 0;
 }
 __attribute__((weak)) void setup_enter(void) { sim_setup_enters++; }
+__attribute__((weak)) int  setup_enter_file(int slot) { (void)slot; sim_setup_enters++; return 0; }
 __attribute__((weak)) void setup_leave(void) { sim_setup_leaves++; }
 
 int rev5_num_get(int id) { return sim_rev5 && id >= 0 && id < 7 ? r5n[id] : -1; }
@@ -202,6 +205,12 @@ int rev5_num_set(int id, int v)
 int rev5_str_get(int id, char *out, int max)
 {
     int l;
+    if (sim_rev5 && id >= 13 && id < 13 + BD_FILES) {
+        l = (int)strlen(kfile[id - 13]);
+        if (l > max) l = max;
+        memcpy(out, kfile[id - 13], (size_t)l);
+        return l;
+    }
     if (sim_rev5 && id >= 7 && id <= 12) {          /* WebDAV: имя; пароль и ключ пусты; соль */
         const char *s = id == 7 ? (dv_uset ? dv_u : sim_dav_user) : id == 12 ? sim_key_salt : "";
         l = (int)strlen(s);
@@ -226,6 +235,12 @@ int rev5_str_set(int id, const char *name, int len)
 {
     const char *ext = id < 2 ? ".edd" : ".fdd";
     int i;
+    if (sim_rev5 && id >= 13 && id < 13 + BD_FILES) {
+        if (len < 0 || len > 30) return -1;
+        memcpy(kfile[id - 13], name, (size_t)len);
+        kfile[id - 13][len] = 0;
+        return 0;
+    }
     if (sim_rev5 && id == 7) {
         if (len < 1 || len > 31) return -1;
         memcpy(dv_u, name, (size_t)len); dv_u[len] = 0; dv_uset = 1;

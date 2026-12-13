@@ -89,6 +89,12 @@ typedef struct {
 #define BD_KVAZ2    6       /* квазидиск 11h: плата меняет квазидиски местами на время загрузки,
                                загрузчик получает BD_KVAZ (vchan.c, BOOTQ; hdl/top.v, dev_off[7]) */
 #define BD_COUNT    7
+#define BD_FILE     0x80    /* только в keymap: BD_FILE + слот — файл из /sd/rom вместо устройства. Имя слота
+                               (ячейки kfile в hdd_esp.c, STRGET/STRSET 13..17) .com или .rom (двоичный образ с 0100h); плата ставит его в
+                               квазидиск, как образ настройки по АР2, и загрузчик запускает его как OS.COM */
+#define BD_FILES    5       /* слотов файлов (по числу клавиш F1..F5; SETUP.COM держит имена в таких же ячейках: память под 8000h кончается) */
+#define BD_IS_FILE(v) ((v) >= BD_FILE && (v) < BD_FILE + BD_FILES)
+#define BD_KEY_OK(v)  ((v) < BD_COUNT || (v) == BD_NONE || BD_IS_FILE(v))
 #define DEV_SWAPKD  0x80    /* dev_off: подмена квазидисков, пока открыто окно загрузчика (не настройка) */
 #define BD_NONE     0xFF
 
@@ -108,11 +114,11 @@ typedef struct {
 #define BOARD_SETTINGS_DEFAULT { 0, 1, 0, 2, 0, BOOT_VVOD, 0, 1, { 15, 15, 15, 15, 15, 15, 15, 15 }, 0, 0, \
       { BD_KVAZ, BD_KVAZ2, BD_HDD, BD_FDD, BD_NET, BD_ROMMOD, BD_TAPE }, BOARD_KEYMAP_DEFAULT }
 
-/* Заводские: F1 магнитофон, F2 винт, F3 дисковод; остальные сочетания ничего не меняют. */
+/* Заводские: F1 магнитофон, F2 винт, F3 дисковод, F5 файл слота 0 (TEST.COM); остальные сочетания ничего не меняют. */
 #define BOARD_KEYMAP_DEFAULT { \
     BD_TAPE, BD_HDD, BD_NONE, BD_FDD, BD_NONE, \
     BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, \
-    BD_NONE, \
+    BD_FILE, \
     BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE, \
     BD_NONE, BD_NONE, BD_NONE, BD_NONE, BD_NONE }
 

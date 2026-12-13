@@ -18,6 +18,9 @@ extern const unsigned char bh_setup_com[];
 extern const unsigned int  bh_setup_com_len;
 extern const unsigned char bh_bootsq[];
 extern const unsigned int  bh_bootsq_len;
+extern const unsigned char bh_test_com[];     /* TEST.COM: файл слота 0 по умолчанию, пока его нет в папке rom */
+extern const unsigned int  bh_test_com_len;
+extern const char *sim_kfile(int slot);
 
 /* Из vchan_sim.c. */
 extern int sim_rev5;
@@ -126,26 +129,58 @@ static void setup_restore(void)
     setup_saved = 0;
 }
 
-void setup_enter(void)
+static int enter_prog(const uint8_t *com, size_t len)
 {
     uint8_t *img;
 
-    if (setup_saved || !host.kd_dump || !host.kd_fill) return;
+    if (setup_saved) setup_restore();
+    if (!host.kd_dump || !host.kd_fill) return -1;
     setup_saved = malloc(SETUP_KD_BYTES);
     img = malloc(SETUP_KD_BYTES);
     if (!setup_saved || !img
-        || setup_image_build(img, bh_setup_com, bh_setup_com_len) != 0) {
+        || setup_image_build(img, com, len) != 0) {
         fprintf(stderr, "combolite: setup not entered (no memory or bad image)\n");
         free(setup_saved);
         setup_saved = 0;
         free(img);
-        return;
+        return -1;
     }
     host.kd_dump(setup_saved);
     host.kd_fill(img);
     free(img);
     sd_scan();
     fprintf(stderr, "combolite: setup: image in quasi-disk 1, previous content saved\n");
+    return 0;
+}
+
+void setup_enter(void)
+{
+    if (setup_saved) return;
+    enter_prog(bh_setup_com, bh_setup_com_len);
+}
+
+/* Файл клавиши: <sd>/rom/<имя слота>; TEST.COM, если файла нет, берётся из эмулятора. */
+int setup_enter_file(int slot)
+{
+    const char *name = sim_kfile(slot);
+    char path[600];
+    uint8_t *buf;
+    size_t n = 0;
+    FILE *f;
+    int rc;
+
+    if (!name || !name[0]) return -1;
+    buf = malloc(SETUP_MAX_COM + 1);
+    if (!buf) return -1;
+    snprintf(path, sizeof path, "%s/rom/%s", sd_dir, name);
+    f = sd_dir[0] ? fopen(path, "rb") : 0;
+    if (f) { n = fread(buf, 1, SETUP_MAX_COM + 1, f); fclose(f); }
+    else if (!strcasecmp(name, "TEST.COM") && bh_test_com_len <= SETUP_MAX_COM) { memcpy(buf, bh_test_com, bh_test_com_len); n = bh_test_com_len; }
+    rc = n && n <= SETUP_MAX_COM ? enter_prog(buf, n) : -1;
+    if (rc) fprintf(stderr, "combolite: file %s not started (missing, empty or over %u bytes)\n", name, (unsigned)SETUP_MAX_COM);
+    else fprintf(stderr, "combolite: file %s from the card is in quasi-disk 1\n", name);
+    free(buf);
+    return rc;
 }
 
 void setup_abort(void)
@@ -210,10 +245,14 @@ static void sd_scan(void)
     char sub[560];
 
     sim_r5_clear();
-    if (!sd_dir[0]) return;
+    if (!sd_dir[0]) { sim_r5_list(3, "TEST.COM"); return; }
     scan_dir(sd_dir, ".edd", 0);
     snprintf(sub, sizeof sub, "%s/fdd", sd_dir);
     scan_dir(sub, ".fdd", 1);
+    sim_r5_list(3, "TEST.COM");
+    snprintf(sub, sizeof sub, "%s/rom", sd_dir);
+    scan_dir(sub, ".com", 3);
+    scan_dir(sub, ".rom", 3);
 }
 
 /* ------------------------------------------------------------ настройки */
