@@ -19,6 +19,9 @@ private:
     int raster_line;    // raster line counter
     int fb_column;      // frame buffer column
     int fb_row;         // frame buffer row
+    int hs = 0;         // горизонтальная прокрутка (порт 3Bh), взятая в начале кадра
+    int hs_next = 0;    // ComboLite: пиксель, на котором берется следующий байт
+    bool hs_first = true;
     bool vborder;       // vertical border flag
     bool visible;       // visible area flag
     int bmpofs;         // bitmap offset for current pixel

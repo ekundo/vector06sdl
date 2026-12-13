@@ -29,6 +29,7 @@ private:
     WavPlayer & tape_player;
 
     uint8_t CW, PA, PB, PC, PIA1_last;
+    uint8_t HS = 0;                 // ComboLite rev5: порт 3Bh, сдвиг картинки влево на n точек (0..255)
     uint8_t CW2, PA2, PB2, PC2;
 
     uint8_t joy_0e, joy_0f;
@@ -395,6 +396,9 @@ public:
             case 0x3d:                                   // ComboLite rev5: громкость источников смесителя
                 this->combo.mix_out(w8);
                 break;
+            case 0x3b:                                   // ComboLite rev5: горизонтальная прокрутка VGA
+                this->HS = (uint8_t)w8;
+                break;
             case 0x39: case 0x3a:                        // метки замера Gobliiins (GOB_MEAS, GOB_IRQM): в журнал V06X_PITRD
                 {   extern void (*g_pitrd_hook)(int port, int val);
                     if (g_pitrd_hook) g_pitrd_hook(port, w8);
@@ -442,6 +446,8 @@ public:
     {
         return this->PA;
     }
+
+    int HScroll() const { return this->HS; }
 
     bool Mode512() const 
     {

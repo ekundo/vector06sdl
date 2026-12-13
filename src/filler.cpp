@@ -103,7 +103,29 @@ int PixelFiller::shiftOutPixels()
 int PixelFiller::getColorIndex(int rpixel, bool border) {
     if (border) {
         this->fb_column = 0;
+        this->hs_first = true;
         return this->border_index;
+    } else if (this->hs) {
+        // ComboLite rev5, порт 3Bh: точка экрана x показывает точку памяти x + hs. Первый байт
+        // строки берется со своей колонки и сдвигается, следующие берутся каждые 8 точек.
+        const int k = this->hs & 7;
+        if (this->hs_first) {
+            this->hs_first = false;
+            this->fb_column = this->hs >> 3;
+            this->fetchPixels();
+            this->fb_column = (this->fb_column + 1) & 31;
+#if USE_BIT_PERMUTE
+            this->pixel32_grouped <<= 4 * k;
+#else
+            this->pixel32 <<= k;
+#endif
+            this->hs_next = rpixel + 2 * (8 - k);
+        } else if (rpixel == this->hs_next) {
+            this->fetchPixels();
+            this->fb_column = (this->fb_column + 1) & 31;
+            this->hs_next += 16;
+        }
+        return this->shiftOutPixels();
     } else {
         if ((rpixel & 0x0f) == 0) {
             this->fetchPixels();
@@ -118,7 +140,7 @@ int PixelFiller::getColorIndex(int rpixel, bool border) {
 int PixelFiller::fill(int clocks, int commit_time, 
         int commit_time_pal, bool updateScreen) 
 {
-    if (TESTTABLE || commit_time || commit_time_pal || 
+    if (TESTTABLE || this->hs || commit_time || commit_time_pal || 
             this->raster_line == 22 + 18 || 
             this->raster_line == 0 ||
             this->raster_line == 311 ||
@@ -185,6 +207,7 @@ int PixelFiller::fill1(int clocks, int commit_time, int commit_time_pal, bool up
         // load scroll register at this precise moment -- test:scrltst2
         if (this->raster_line == 22 + 18 && this->raster_pixel == 150) {
             this->fb_row = this->io.ScrollStart();
+            this->hs = this->io.HScroll();
         }
         // irq time -- test:bord2, vst (MovR=1d37, MovM=1d36)
         else if (this->raster_line == 0 && this->raster_pixel == 174) {
