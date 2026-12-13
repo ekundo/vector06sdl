@@ -138,7 +138,8 @@ public:
         return bh_vvod_loader(power) != 0;
     }
     void pc3(bool level) { if (setup) bh_pc3(level); }
-    void machine_reset() { if (setup) { bh_mix_reset(); } }
+    // сброс машины: громкости смесителя к настройке, проигрыватель PCM и копировщик остановлены, почта пуста
+    void machine_reset() { if (setup) { bh_mix_reset(); } if (pcm) pcm_host_reset(); }
     int mix_in() { return setup ? bh_mix_in() : 0xff; }
     void mix_out(int v) { if (setup) bh_mix_out(v); }
 

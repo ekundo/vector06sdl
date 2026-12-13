@@ -227,7 +227,7 @@ void Board::reset(Board::ResetMode mode)
 {
     this->soundnik.reset();
     this->io.mouse.reset();
-    this->io.combo.machine_reset();
+    this->io.combolite_reset();
 
     switch (mode) {
         case ResetMode::BLKVVOD:

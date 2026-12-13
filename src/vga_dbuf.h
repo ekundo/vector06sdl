@@ -108,7 +108,13 @@ struct VgaDbuf {
     {
         layer_on = false; blit.reset_machine();
         mode = false; phase = 0; pend_ready = false; n_ready = n_shown = 0; busy_from = 0;
+        n_ready_busy = 0; viol_bytes = viol_frames = 0; last_copy_rows = cur_rows = 0; busy_cycles = 0;
+        now = 0; row = 0; row_at = 0; switch_at = 0; par = 0; q = 1;       // часы машины после сброса идут с нуля
         snap_full[0] = snap_full[1] = true;
+        lsnap_on[0] = lsnap_on[1] = false;
+        snap_scroll[0] = snap_scroll[1] = 0xff;
+        snap_m512[0] = snap_m512[1] = false; m512_now = false;
+        beam_scroll = 0xff; last_line = -1; scroll_now = 0xff;
     }
 
     // строка y снимка: из видеопамяти в половину q, если она грязная для этой половины

@@ -217,8 +217,17 @@ godot_variant V06X_Init(godot_object* p_instance, void* p_method_data,
     return hello;
 }
 
+// Новый файл или ПЗУ: узлы платы ComboLite (слой и кольцо блиттера, двойной буфер, сдвиг 3Bh, проигрыватель, копировщик)
+// начинают с чистого состояния, как после сброса машины; сам сброс (Reset) оболочка делает следом
+static void combolite_clean()
+{
+    g_vga.reset();
+    io.combolite_reset();
+}
+
 void load_rom(const uint8_t* bytes, size_t size, int org)
 {
+    combolite_clean();
     std::vector<uint8_t> bin(bytes, bytes + size);
     memory.init_from_vector(bin, org);
 }
@@ -231,6 +240,7 @@ void load_fdd(const uint8_t* bytes, size_t size, int drive)
 
 void load_edd(const uint8_t* bytes, size_t size, int slot)
 {
+    combolite_clean();
     std::vector<uint8_t> edd(bytes, bytes + size);
     memory.init_from_vector(edd, 0x10000 + slot * 0x40000);
 }
@@ -609,7 +619,14 @@ godot_variant V06X_RestoreState(godot_object* p_instance, void* p_method_data,
     const uint8_t* ptr = api->godot_pool_byte_array_read_access_ptr(ra);
 
     std::vector<uint8_t> state((uint8_t*)ptr, (uint8_t*)ptr + size);
-    bool result = lator.restore_state(state);
+    // Снимок прошлого сеанса при запуске не поднимаем: он несёт ОЗУ, квазидиск и ПЗУ-окно со старым подставным
+    // загрузчиком и старым TEST.COM, и машина продолжала бы чужую программу вместо загрузчика платы. Свежее
+    // включение (V06X_Init) уже поставило окно BOOTSq. Прежнее поведение -- V06X_RESTORE=1. Позже (кадры идут:
+    // выход из окна «О программе», стек снимков) снимок поднимается как всегда.
+    const char * keep = getenv("V06X_RESTORE");
+    bool startup = board.get_frame_no() == 0 && !(keep && *keep == '1');
+    bool result = startup ? true : lator.restore_state(state);
+    if (startup) printf("RestoreState: startup snapshot skipped (V06X_RESTORE=1 to restore it)\n");
 
     api->godot_pool_byte_array_read_access_destroy(ra);
 
@@ -717,6 +734,7 @@ godot_variant V06X_InsertBootROM(godot_object* p_instance, void* p_method_data,
 
     std::vector<uint8_t> bootbytes((uint8_t*)ptr, (uint8_t*)ptr + size);
     lator.set_bootrom(bootbytes);
+    combolite_clean();
 
     api->godot_pool_byte_array_read_access_destroy(ra);
 

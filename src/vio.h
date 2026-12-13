@@ -211,6 +211,7 @@ public:
                 break;
             case 0x3d:                                   // ComboLite rev5: громкость источников смесителя
                 result = this->combo.mix_in();
+                break;
             case 0x3f:                                   // ComboLite rev5: двойной буфер VGA (vga_dbuf.h)
                 result = g_vga.in();
                 break;
@@ -455,6 +456,9 @@ public:
     }
 
     int HScroll() const { return this->HS; }
+    // сброс узлов платы ComboLite, которых нет у «Вектора»: сдвиг 3Bh, смеситель, проигрыватель PCM и копировщик 3Eh.
+    // Двойной буфер и блиттер (порт 3Fh) сбрасывает g_vga.reset()
+    void combolite_reset() { this->HS = 0; this->combo.machine_reset(); }
 
     bool Mode512() const 
     {
