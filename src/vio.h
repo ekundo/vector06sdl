@@ -62,6 +62,7 @@ public:
         combo.enable([]() -> uint8_t { return mem->get_last_control(); });
         combo.enable_pcm(mem, Options.combolite_music);
         combo.set_hdd([this](uint32_t lba, uint8_t * buf) -> int { return this->hdd.read_sector(lba, buf); });
+        combo.vfd_cb = [this](int letter, const std::string & path) { this->fdc.vfd(letter, path); };
         // подставной загрузчик, вход в настройку по АР2, настройки платы между запусками;
         // для оболочки Godot -- переменные окружения COMBOLITE_BOOT (rom|power|vvod), COMBOLITE_SD
         int boot = Options.combolite_boot;

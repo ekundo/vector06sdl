@@ -46,6 +46,8 @@ extern "C" {
     void sim_out(int port, int val);
     void sim_esp(unsigned now_ms);
     void sim_init(void);
+    int  sim_r5_num(int id);            // 2 - буква виртуального дисковода (0 нет, 1 A:, 2 B:)
+    const char *sim_r5_str(int id);     // 3 - образ виртуального дисковода (имя в <карта>/fdd)
     extern int     (*sim_palette)(uint8_t pal[17]);
     extern uint8_t (*sim_kvaz)(void);
 }
@@ -217,5 +219,28 @@ private:
     {
         ++polls;
         sim_esp((unsigned)(t / (CPU_HZ / 1000)));
+        vfd_check();
     }
+
+    // Виртуальный дисковод rev5: SET VFD_LETTER (поле 20) и STRSET 3 (образ)
+    // с «Вектора» - образ <карта>/fdd/<имя> вместо дисковода на этой букве,
+    // буква 0 - дисковод обратно. Проверка - сразу за опросом ESP: ответ на
+    // SET «Вектор» получает уже после неё, и ВГ93 видит новый образ.
+    int vfd_let = 0;
+    std::string vfd_img;
+    void vfd_check()
+    {
+        if (!setup || !vfd_cb) return;
+        int l = sim_r5_num(2);
+        std::string n = sim_r5_str(3);
+        if (l == vfd_let && (l == 0 || n == vfd_img)) return;
+        vfd_let = l;
+        vfd_img = n;
+        std::string p;
+        if (l && !n.empty() && bh_sd_dir()[0]) p = std::string(bh_sd_dir()) + "/fdd/" + n;
+        vfd_cb(l, p);
+    }
+public:
+    std::function<void(int, const std::string &)> vfd_cb;   // буква (0 - снять), путь образа
+private:
 };

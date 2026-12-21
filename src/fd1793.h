@@ -463,7 +463,36 @@ private:
         return _disks[n == -1 ? _dsksel : n];
     }
 
+    std::unique_ptr<DiskImage> vfd_saved;   // образ дисковода под виртуальным
+    int vfd_drive = -1;
+
 public:
+    // Виртуальный дисковод ComboLite: letter 1 (A:) или 2 (B:) - файл path
+    // вместо образа этой буквы; 0 или пустой путь - прежний образ на место.
+    void vfd(int letter, const std::string & path)
+    {
+        if (vfd_drive >= 0) {
+            _disks[vfd_drive].dsk->flush();
+            _disks[vfd_drive].dsk = std::move(vfd_saved);
+            _disks[vfd_drive].init();
+            fprintf(stderr, "combolite: vfd off, %c: back\n", 'A' + vfd_drive);
+            vfd_drive = -1;
+        }
+        if (letter < 1 || letter > 2 || path.empty()) return;
+        FILE * f = fopen(path.c_str(), "rb");
+        if (!f) {
+            fprintf(stderr, "combolite: vfd: no %s\n", path.c_str());
+            return;
+        }
+        fclose(f);
+        vfd_drive = letter - 1;
+        vfd_saved = std::move(_disks[vfd_drive].dsk);
+        _disks[vfd_drive].dsk = std::make_unique<FileDiskImage>(path);
+        _disks[vfd_drive].init();
+        fprintf(stderr, "combolite: vfd %c: %s\n", 'A' + vfd_drive, path.c_str());
+    }
+    void vfd_flush() { if (vfd_drive >= 0) _disks[vfd_drive].dsk->flush(); }
+
     const int ST_NOTREADY = 0x80; // sampled before read/write
     const int ST_READONLY = 0x40;
     const int ST_HEADLOADED = 0x20;

@@ -370,6 +370,8 @@ static void save_if_changed(void)
     strcpy(saved_text, text);
 }
 
+const char *bh_sd_dir(void) { return sd_dir; }
+
 const char *bh_default_settings_path(void)
 {
     static char p[512];

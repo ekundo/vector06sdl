@@ -44,6 +44,7 @@ typedef struct {
  * пользователя v06x (Godot) на маке и в Linux, иначе ~/.v06x-combolite. Буфер
  * статический. */
 const char *bh_default_settings_path(void);
+const char *bh_sd_dir(void);                /* папка карты (--combolite-sd), "" - нет */
 
 /* Включить модель rev5. settings -- файл настроек (NULL -- без сохранения),
  * sd -- папка «карты» с .edd и подпапкой fdd (NULL -- списков образов нет).
