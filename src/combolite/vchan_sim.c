@@ -8,6 +8,8 @@
 #include "board.h"
 #include "combo.h"
 #include "modem.h"
+#include <time.h>
+#include <stdlib.h>
 
 /* Палитра машины и регистр квазидиска 10h — для ответа на DIAG. Стенды
  * берут заглушки, эмулятор (v06x, ветка combolite) ставит свои крюки. */
@@ -157,8 +159,9 @@ int sim_rev5;
 int sim_setup_enters, sim_setup_leaves;
 static int  r5n[7] = { 0, 0, 0, 0, 0, 0, 0 };         /* kd_vvod, kd_save (маски дисков), vfd_letter, dav_on, mouse_off, lang, pcm_off */
 static char r5s[4][32] = { "", "", "", "" };
-static char r5l[4][64][32];                      /* списки: 0 — .edd, 1 — .fdd, 2 — сети Wi-Fi, 3 — файлы клавиш */
-static int  r5c[4];
+static char r5l[5][64][32];                      /* списки: 0 — .edd, 1 — .fdd, 2 — сети Wi-Fi, 3 — файлы клавиш, 4 — часовые пояса */
+static int  r5c[5];
+static char sim_tz[32];                          /* метка часового пояса (STRGET/STRSET 18) */
 static char kfile[BD_FILES][32] = { "TEST.COM" };  /* слоты файлов клавиш: STRGET/STRSET 13.. */
 static char wf_ssid[33], wf_pass[64];           /* Wi-Fi: заданное, ждёт WIFI */
 static int  wf_have, wf_plen;
@@ -171,7 +174,9 @@ char sim_dav_user[32], sim_dav_pass[64], sim_key[33];
 int  sim_dav_applies, sim_key_applies;
 const char *sim_key_salt = "0123456789abcdef";
 
-void sim_r5_clear(void) { r5c[0] = r5c[1] = r5c[2] = r5c[3] = 0; }
+void sim_r5_clear(void) { r5c[0] = r5c[1] = r5c[2] = r5c[3] = r5c[4] = 0; sim_tz[0] = 0; }
+const char *sim_r5_tz(void) { return sim_tz; }
+void sim_r5_settz(const char *s) { snprintf(sim_tz, sizeof sim_tz, "%s", s); }
 const char *sim_kfile(int i) { return kfile[i]; }
 void sim_r5_list(int kind, const char *name) { if (r5c[kind] < 64) snprintf(r5l[kind][r5c[kind]++], 32, "%s", name); }
 int  sim_r5_num(int id) { return r5n[id]; }
@@ -205,6 +210,12 @@ int rev5_num_set(int id, int v)
 int rev5_str_get(int id, char *out, int max)
 {
     int l;
+    if (sim_rev5 && id == 18) {
+        l = (int)strlen(sim_tz);
+        if (l > max) l = max;
+        memcpy(out, sim_tz, (size_t)l);
+        return l;
+    }
     if (sim_rev5 && id >= 13 && id < 13 + BD_FILES) {
         l = (int)strlen(kfile[id - 13]);
         if (l > max) l = max;
@@ -235,6 +246,14 @@ int rev5_str_set(int id, const char *name, int len)
 {
     const char *ext = id < 2 ? ".edd" : ".fdd";
     int i;
+    if (sim_rev5 && id == 18) {
+        for (i = 0; i < r5c[4]; i++)
+            if ((int)strlen(r5l[4][i]) == len && !memcmp(r5l[4][i], name, (size_t)len)) {
+                memcpy(sim_tz, name, (size_t)len); sim_tz[len] = 0;
+                return 0;
+            }
+        return -1;
+    }
     if (sim_rev5 && id >= 13 && id < 13 + BD_FILES) {
         if (len < 0 || len > 30) return -1;
         memcpy(kfile[id - 13], name, (size_t)len);
@@ -304,6 +323,29 @@ int rev5_file_name(int kind, int i, char *out, int max)
 int sim_mixvol(int i) { return cur.vol[i]; }
 int sim_border(int i) { return cur.boot_order[i]; }
 int sim_keymap(int i) { return cur.keymap[i]; }
+/* TIME (vchan.h): время компьютера в его поясе, как у платы с отработавшим SNTP */
+int clock_time_bytes(uint8_t out[7])
+{
+    time_t now = time(NULL);
+    struct tm t;
+    const char *fx = getenv("COMBOLITE_TIME");   /* «ЧЧ:ММ:СС» — постоянное время для стендов, «none» — времени нет */
+    int hh, mm, ss;
+
+    if (fx && !strcmp(fx, "none")) return 0;
+    if (!localtime_r(&now, &t)) return 0;
+    if (fx && sscanf(fx, "%d:%d:%d", &hh, &mm, &ss) == 3 && hh >= 0 && hh < 24 && mm >= 0 && mm < 60 && ss >= 0 && ss < 60) {
+        t.tm_year = 2026 - 1900; t.tm_mon = 11; t.tm_mday = 22; t.tm_wday = 2;   /* 22.12.2026, вторник */
+        t.tm_hour = hh; t.tm_min = mm; t.tm_sec = ss;
+    }
+    out[0] = (uint8_t)((t.tm_year + 1900 - 2000) % 100);
+    out[1] = (uint8_t)(t.tm_mon + 1);
+    out[2] = (uint8_t)t.tm_mday;
+    out[3] = (uint8_t)t.tm_hour;
+    out[4] = (uint8_t)t.tm_min;
+    out[5] = (uint8_t)t.tm_sec;
+    out[6] = (uint8_t)(t.tm_wday == 0 ? 7 : t.tm_wday);
+    return 1;
+}
 int sim_mouse_left(void) { return cur.mouse_left; }
 
 /* Поле настроек по номеру vchan.h, для проверок из питона. */

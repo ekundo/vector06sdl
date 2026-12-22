@@ -69,6 +69,7 @@ __attribute__((weak)) int rev5_wifi_apply(void) { return -1; }
 __attribute__((weak)) int rev5_dav_apply(void) { return -1; }
 __attribute__((weak)) int rev5_key_apply(void) { return -1; }
 __attribute__((weak)) int rev5_newdisk(const uint8_t *label, int len) { (void)label; (void)len; return -5; }
+__attribute__((weak)) int clock_time_bytes(uint8_t out[7]) { (void)out; return 0; }
 __attribute__((weak)) int rev5_pcm_tone(int right) { (void)right; return -1; }
 __attribute__((weak)) int rev5_file_name(int kind, int i, char *out, int max)
 { (void)kind; (void)i; (void)out; (void)max; return -1; }
@@ -460,7 +461,7 @@ static void handle(void)
         int cnt, n;
 
         if (!rev5_present()) { reply(VS_OP, 0, 0); return; }
-        if (len != 2 || data[0] > 3) { reply(VS_LEN, 0, 0); return; }
+        if (len != 2 || data[0] > 4) { reply(VS_LEN, 0, 0); return; }
         if (data[0] == 2 && data[1] == 0) rev5_file_rescan(2);     /* сети: обзор эфира — раз за список */
         cnt = rev5_file_count(data[0]);
         r[0] = (uint8_t)(cnt > 255 ? 255 : cnt);
@@ -502,6 +503,14 @@ static void handle(void)
             reply(VS_OK, r, 2);
         }
         else reply(n == -2 ? VS_FULL : n == -3 ? VS_EXISTS : n == -4 ? VS_IO : n == -6 ? VS_BUSY : VS_NOHDD, 0, 0);
+        return;
+    }
+    case VOP_TIME: {
+        uint8_t r[7];
+
+        if (len) { reply(VS_LEN, 0, 0); return; }
+        if (!clock_time_bytes(r)) { reply(VS_NOTIME, 0, 0); return; }
+        reply(VS_OK, r, 7);
         return;
     }
     case VOP_TONE:

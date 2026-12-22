@@ -58,6 +58,7 @@
 void modem_init(void);
 void modem_put(uint8_t b);
 int  modem_get(uint8_t *b);             /* 1 — байт есть */
+uint32_t modem_dials(void);             /* сколько раз набирали номер (ATD) с включения */
 int  modem_online(void);                /* соединение есть, и мы в нём */
 int  modem_line(void);                  /* соединение есть (может, мы в командах после +++) */
 /* Шаг сети и таймеров. now_ms — монотонные миллисекунды. */
