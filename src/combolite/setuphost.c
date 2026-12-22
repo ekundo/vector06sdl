@@ -255,6 +255,31 @@ static void sd_scan(void)
     scan_dir(sub, ".rom", 3);
 }
 
+/* NEWDISK: на плате -- новый .fdd в /sd/fdd и пересборка винта (fw/hdd_fold.c). Здесь винт -- один
+ * образ: дискету дописывает эмулятор (bh_hdd_newdisk), а в fdd/ карты кладётся NNNN.fdd из E5h
+ * (1640 секторов), чтобы её видел и виртуальный дисковод. */
+int (*bh_hdd_newdisk)(const uint8_t *label, int len);
+
+int rev5_newdisk(const uint8_t *label, int len)
+{
+    char path[600];
+    static uint8_t e5[512];
+    FILE *f;
+    int n, k;
+
+    if (!bh_hdd_newdisk) return -5;
+    n = bh_hdd_newdisk(label, len);
+    if (n <= 0 || !sd_dir[0]) return n;
+    snprintf(path, sizeof path, "%s/fdd/%04X.fdd", sd_dir, n);
+    memset(e5, 0xe5, sizeof e5);
+    if ((f = fopen(path, "wb")) != NULL) {
+        for (k = 0; k < 1640; k++) fwrite(e5, 1, sizeof e5, f);
+        fclose(f);
+    }
+    sd_scan();
+    return n;
+}
+
 /* ------------------------------------------------------------ настройки */
 static char   saved_text[4096];
 static int    boot_ovr = -1, file_boot;      /* boot с командной строки: в файл не пишется, пока хозяин не сменил */

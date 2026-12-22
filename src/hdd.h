@@ -33,6 +33,7 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include <string>
 
 class Hdd
@@ -154,6 +155,36 @@ public:
             }
         }
         return file != nullptr;
+    }
+
+    // Новая дискета в конце образа (NEWDISK канала ComboLite, как fw/hdd_fold.c): 1570 секторов
+    // E5h с 82 + 1570*(N-1), метка (непустая) -- в секторе 1568 «HDLB» + 32 знака, число дискет в
+    // заголовке (слово 84h) -- N. Возвращает N; -4 -- нет образа или не записалось.
+    int add_disk(const uint8_t * label, int len)
+    {
+        uint8_t s0[512], sec[512];
+        if (!file || fseek(file, 0, SEEK_SET) != 0 || fread(s0, 1, 512, file) != 512) return -4;
+        unsigned n = (unsigned)(s0[0x84] | s0[0x85] << 8) + 1;
+        long base = 82 + 1570L * (n - 1);
+        memset(sec, 0xe5, sizeof(sec));
+        for (long k = 0; k < 1570; ++k) {
+            uint8_t * p = sec;
+            uint8_t lab[512];
+            if (k == 1568 && len > 0) {
+                memset(lab, 0xe5, sizeof(lab));
+                memcpy(lab, "HDLB", 4);
+                memset(lab + 4, ' ', 32);
+                memcpy(lab + 4, label, len > 32 ? 32 : len);
+                p = lab;
+            }
+            if (fseek(file, (base + k) * 512, SEEK_SET) != 0 || fwrite(p, 1, 512, file) != 512) return -4;
+        }
+        s0[0x84] = (uint8_t)n;
+        s0[0x85] = (uint8_t)(n >> 8);
+        if (fseek(file, 0, SEEK_SET) != 0 || fwrite(s0, 1, 512, file) != 512) return -4;
+        fflush(file);
+        if (base + 1570 > sectors) sectors = base + 1570;
+        return (int)n;
     }
 
     // Сектор образа для копировщика платы (порт 3Eh): мимо регистров ATA, позицию файла каждая

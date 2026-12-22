@@ -40,6 +40,10 @@ typedef struct {
     void (*reset)(int how);                 /* BH_RST_*, вызывается из bh_frame */
 } bh_host_t;
 
+/* NEWDISK (FM «7 Новая»): дописать дискету в образ винта эмулятора; номер или -4.
+ * Ставит эмулятор, без винта -- NULL (ответ VS_NOHDD). */
+extern int (*bh_hdd_newdisk)(const uint8_t *label, int len);
+
 /* Файл настроек по умолчанию: $COMBOLITE_SETTINGS, иначе каталог данных
  * пользователя v06x (Godot) на маке и в Linux, иначе ~/.v06x-combolite. Буфер
  * статический. */

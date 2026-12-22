@@ -132,7 +132,9 @@ void bootstrap_scriptnik()
 
         scriptnik.mouse = [](int x, int y, int b) {   // мышь KTSerg (D4h) из сценария
             io.mouse.host_move(x, y);
-            io.mouse.host_buttons(b);
+            io.mouse.host_buttons(b & 0xff);
+            int w = (int8_t)((b >> 8) & 0xff);  // разряды 15:8 - шаги колеса со знаком
+            if (w) io.mouse.host_wheel(w);
         };
 
         scriptnik.save_state = [](const std::string & path) {
@@ -279,6 +281,9 @@ int main(int argc, char ** argv)
         io.combo.trace = Options.combolite_trace;
         io.combo.clock = []() -> size_t { return board.get_cycles(); };
         io.combo.kd_reload = []() { if (Options.eddfile.size() != 0) load_edd(memory); };
+        // NEWDISK (FM «7 Новая»): дискета - в конец образа винта
+        if (io.hdd.attached())
+            bh_hdd_newdisk = [](const uint8_t * l, int n) -> int { return io.hdd.add_disk(l, n); };
         io.enable_combolite();
         board.hooks.device_frame = []() { io.combo.frame(board.get_frame_no()); };
         // включение: при настройке boot = подставной загрузчик машина стартует с него (первый ВВОД

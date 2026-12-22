@@ -68,6 +68,7 @@ __attribute__((weak)) void rev5_file_rescan(int kind) { (void)kind; }
 __attribute__((weak)) int rev5_wifi_apply(void) { return -1; }
 __attribute__((weak)) int rev5_dav_apply(void) { return -1; }
 __attribute__((weak)) int rev5_key_apply(void) { return -1; }
+__attribute__((weak)) int rev5_newdisk(const uint8_t *label, int len) { (void)label; (void)len; return -5; }
 __attribute__((weak)) int rev5_pcm_tone(int right) { (void)right; return -1; }
 __attribute__((weak)) int rev5_file_name(int kind, int i, char *out, int max)
 { (void)kind; (void)i; (void)out; (void)max; return -1; }
@@ -488,6 +489,21 @@ static void handle(void)
         if (len) { reply(VS_LEN, 0, 0); return; }
         reply((op == VOP_DAV ? rev5_dav_apply() : rev5_key_apply()) == 0 ? VS_OK : VS_VALUE, 0, 0);
         return;
+    case VOP_NEWDISK: {
+        uint8_t r[2];
+        int n;
+
+        if (!rev5_present()) { reply(VS_OP, 0, 0); return; }
+        if (len > 32) { reply(VS_LEN, 0, 0); return; }
+        n = rev5_newdisk(data, len);
+        if (n > 0) {
+            r[0] = (uint8_t)(n & 0xFF);
+            r[1] = (uint8_t)(n >> 8);
+            reply(VS_OK, r, 2);
+        }
+        else reply(n == -2 ? VS_FULL : n == -3 ? VS_EXISTS : n == -4 ? VS_IO : n == -6 ? VS_BUSY : VS_NOHDD, 0, 0);
+        return;
+    }
     case VOP_TONE:
         if (!rev5_present()) { reply(VS_OP, 0, 0); return; }
         if (len != 1 || data[0] > 1) { reply(VS_LEN, 0, 0); return; }
