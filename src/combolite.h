@@ -220,6 +220,7 @@ private:
         ++polls;
         sim_esp((unsigned)(t / (CPU_HZ / 1000)));
         vfd_check();
+        kd_check();
     }
 
     // Виртуальный дисковод rev5: SET VFD_LETTER (поле 20) и STRSET 3 (образ)
@@ -240,7 +241,24 @@ private:
         if (l && !n.empty() && bh_sd_dir()[0]) p = std::string(bh_sd_dir()) + "/fdd/" + n;
         vfd_cb(l, p);
     }
+
+    // Квазидиски и их образы <карта>/<kd1|kd2>: снятый разряд KD_SAVE (поле 19) - плата
+    // дописывает в образ блоки, изменённые с прошлого раза (rev5_cfg_set, kvaz_flush_mask).
+    // Автосохранения (через 2 с после записи) модель не делает.
+    int kd_sv = 0;
+    void kd_check()
+    {
+        if (!setup || !kd_flush_cb) return;
+        int sv = sim_r5_num(1), off = kd_sv & ~sv;
+        kd_sv = sv;
+        for (int n = 0; n < 2; ++n) {
+            std::string name = sim_r5_str(n);
+            if ((off & (1 << n)) && !name.empty() && bh_sd_dir()[0])
+                kd_flush_cb(n, std::string(bh_sd_dir()) + "/" + name);
+        }
+    }
 public:
+    std::function<void(int, const std::string &)> kd_flush_cb;  // квазидиск 0/1 - в образ
     std::function<void(int, const std::string &)> vfd_cb;   // буква (0 - снять), путь образа
 private:
 };

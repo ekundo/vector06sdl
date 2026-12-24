@@ -72,6 +72,24 @@ public:
             long base = this->hdd.fdd_base(path);
             this->fdc.vfd(letter, path, [this, base](int off, uint8_t v) { this->hdd.from_fdd(base, off, v); });
         };
+        combo.kd_flush_cb = [](int n, const std::string & path) {
+            static uint16_t pend = 0;
+            pend |= mem->take_kd_dirty();
+            int mask = (pend >> (8 * n)) & 0xff;
+            pend &= ~(0xff << (8 * n));
+            FILE * f = fopen(path.c_str(), "r+b");
+            if (!f) f = fopen(path.c_str(), "w+b");
+            if (!f) return;
+            std::vector<uint8_t> b(0x8000);
+            for (int i = 0; i < 8; ++i) {
+                if (!(mask & (1 << i))) continue;
+                mem->export_bytes(b.data(), 0x10000 + n * 0x40000 + i * 0x8000, 0x8000);
+                fseek(f, i * 0x8000L, SEEK_SET);
+                fwrite(b.data(), 1, b.size(), f);
+            }
+            fclose(f);
+            fprintf(stderr, "combolite: quasi-disk %d blocks %02x -> %s\n", n + 1, mask, path.c_str());
+        };
         // подставной загрузчик, вход в настройку по АР2, настройки платы между запусками;
         // для оболочки Godot -- переменные окружения COMBOLITE_BOOT (rom|power|vvod), COMBOLITE_SD
         int boot = Options.combolite_boot;

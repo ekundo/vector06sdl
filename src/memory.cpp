@@ -139,6 +139,7 @@ void (*g_kdwrite_hook)(uint32_t bigaddr) = nullptr;   // запись в ква�
 void Memory::write(uint32_t addr, uint8_t w8, bool stackrq)
 {
     uint32_t bigaddr = this->bigram_select(addr & 0xffff, stackrq);
+    if (bigaddr >= 0x10000 && bigaddr < 0x90000) kd_dirty |= (uint16_t)(1u << ((bigaddr - 0x10000) >> 15));
     if (g_kdwrite_hook && bigaddr >= 0x10000) g_kdwrite_hook(bigaddr);
     uint32_t phys = this->tobank(bigaddr);
     if (g_vwrite_hook && bigaddr >= 0x8000 && bigaddr < 0x10000) g_vwrite_hook(bigaddr, this->bytes[phys], w8);

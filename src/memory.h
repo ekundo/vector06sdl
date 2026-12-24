@@ -36,6 +36,8 @@ private:
 
     std::vector<uint8_t> bootbytes;
 
+    uint16_t kd_dirty = 0;      // блоки квазидисков по 32 КБ, куда писала программа (карта ПЛИС ComboLite)
+
     heatmap_t heatmap;
 
     uint32_t tobank(uint32_t a) const;
@@ -65,6 +67,8 @@ public:
     // в .edd эмулятор его не пишет, поэтому всё, что программа записала на C:,
     // терялось при выходе. V06X_EDD_SAVE сохраняет его в файл.
     void save_edd(const char * path, uint32_t start_addr, uint32_t size) const;
+    // карта изменённых блоков (разряды 0-7 - квазидиск 10h, 8-15 - 11h); чтение гасит
+    uint16_t take_kd_dirty() { uint16_t v = kd_dirty; kd_dirty = 0; return v; }
     void attach_boot(std::vector<uint8_t> boot);
     void detach_boot();
     uint8_t * buffer();
