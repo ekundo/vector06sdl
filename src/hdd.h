@@ -33,6 +33,7 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <string>
 
@@ -186,6 +187,45 @@ public:
         if (base + 1570 > sectors) sectors = base + 1570;
         return (int)n;
     }
+
+    // Виртуальный дисковод ComboLite: на плате .fdd из папки fdd и дискета винчестера - один файл, здесь
+    // образы разные. fdd_base -- где в образе винта дискета файла NNNN_Метка.fdd (NNNN -- 16-ричный номер):
+    // 1560 секторов с каталога, в .fdd они за 8 системными дорожками (40960 байт). -1 -- такой нет.
+    static const long FDD_SYS = 40960, FDD_LEN = 1560L * 512;
+    long fdd_base(const std::string & path)
+    {
+        size_t s = path.find_last_of('/');
+        std::string nm = s == std::string::npos ? path : path.substr(s + 1);
+        if (!file || nm.size() < 4) return -1;
+        char * e;
+        std::string d = nm.substr(0, 4);
+        long n = strtol(d.c_str(), &e, 16);
+        long base = 82 + 1570L * (n - 1);
+        return *e || n < 1 || base + 1570 > sectors ? -1 : base * 512;
+    }
+    // дискета винта -> файл path (перед подключением к дисководу)
+    void to_fdd(const std::string & path)
+    {
+        long base = fdd_base(path);
+        if (base < 0) return;
+        FILE * f = fopen(path.c_str(), "r+b");
+        if (!f) return;
+        fseek(f, FDD_SYS, SEEK_SET);
+        fseek(file, base, SEEK_SET);
+        for (long k = 0; k < 1560; ++k) {
+            uint8_t b[512];
+            if (fread(b, 1, 512, file) != 512 || fwrite(b, 1, 512, f) != 512) break;
+        }
+        fclose(f);
+    }
+    // байт off файла .fdd записан дисководом -- и в дискету винта (base -- из fdd_base)
+    void from_fdd(long base, long off, uint8_t v)
+    {
+        off -= FDD_SYS;
+        if (!file || base < 0 || off < 0 || off >= FDD_LEN) return;
+        if (fseek(file, base + off, SEEK_SET) == 0) fputc(v, file);
+    }
+    void sync() { if (file) fflush(file); }
 
     // Сектор образа для копировщика платы (порт 3Eh): мимо регистров ATA, позицию файла каждая
     // операция ATA задаёт сама (seek), так что чтение в середине обмена его не портит.

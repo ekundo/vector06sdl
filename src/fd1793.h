@@ -78,6 +78,8 @@ class FileDiskImage : public DiskImage
     bool loaded;
     bool dirty;
 public:
+    std::function<void(int, uint8_t)> onset;    // изменённый байт (виртуальный дисковод - и в винт)
+
     FileDiskImage(const std::string & path) 
         : filename(path), loaded(false), dirty(false)
     {
@@ -112,6 +114,7 @@ public:
         if (changed) {
             _data[index] = value;
             dirty = true;
+            if (onset) onset(index, value);
         }
     }
 
@@ -469,7 +472,8 @@ private:
 public:
     // Виртуальный дисковод ComboLite: letter 1 (A:) или 2 (B:) - файл path
     // вместо образа этой буквы; 0 или пустой путь - прежний образ на место.
-    void vfd(int letter, const std::string & path)
+    // onset - каждый записанный байт.
+    void vfd(int letter, const std::string & path, std::function<void(int, uint8_t)> onset = nullptr)
     {
         if (vfd_drive >= 0) {
             _disks[vfd_drive].dsk->flush();
@@ -487,7 +491,9 @@ public:
         fclose(f);
         vfd_drive = letter - 1;
         vfd_saved = std::move(_disks[vfd_drive].dsk);
-        _disks[vfd_drive].dsk = std::make_unique<FileDiskImage>(path);
+        auto img = std::make_unique<FileDiskImage>(path);
+        img->onset = onset;
+        _disks[vfd_drive].dsk = std::move(img);
         _disks[vfd_drive].init();
         fprintf(stderr, "combolite: vfd %c: %s\n", 'A' + vfd_drive, path.c_str());
     }

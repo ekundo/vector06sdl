@@ -62,7 +62,16 @@ public:
         combo.enable([]() -> uint8_t { return mem->get_last_control(); });
         combo.enable_pcm(mem, Options.combolite_music);
         combo.set_hdd([this](uint32_t lba, uint8_t * buf) -> int { return this->hdd.read_sector(lba, buf); });
-        combo.vfd_cb = [this](int letter, const std::string & path) { this->fdc.vfd(letter, path); };
+        // образ .fdd и дискета винчестера на плате - один файл: подключаем с тем, что на винте, а
+        // записанное дисководом пишем и на винт
+        combo.vfd_cb = [this](int letter, const std::string & path) {
+            this->fdc.vfd(0, "");               // прежний - дописать в его файл
+            this->hdd.sync();
+            if (!letter || path.empty()) return;
+            this->hdd.to_fdd(path);
+            long base = this->hdd.fdd_base(path);
+            this->fdc.vfd(letter, path, [this, base](int off, uint8_t v) { this->hdd.from_fdd(base, off, v); });
+        };
         // подставной загрузчик, вход в настройку по АР2, настройки платы между запусками;
         // для оболочки Godot -- переменные окружения COMBOLITE_BOOT (rom|power|vvod), COMBOLITE_SD
         int boot = Options.combolite_boot;
