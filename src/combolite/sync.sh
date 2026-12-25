@@ -11,9 +11,11 @@ FW=${1:?путь к fw/ репозитория ComboLite}
 HERE=$(cd "$(dirname "$0")" && pwd)
 for f in vchan.c vchan.h modem.c modem.h bbslist.c bbslist.h \
          inflate.c inflate.h fetch.h fetch_curl.c netcompat.h vchan_sim.c board.h combo.h \
-         music.c music.h setup_img.c setup_img.h; do
+         music.c music.h setup_img.c setup_img.h kv_store.c kv_store.h; do
     cp "$FW/$f" "$HERE/$f"
 done
+# папка «карты» на маке длиннее, чем /sd на плате
+sed -i.bak -e 's/PATH_MAX_KV 96/PATH_MAX_KV 640/' "$HERE/kv_store.c"; rm -f "$HERE/kv_store.c.bak"
 # vchan_sim.c считает вызовы setup_enter/setup_leave; здесь их настоящие версии (setuphost.c),
 # поэтому счётчики делаем слабыми символами. music.c в vchan_sim.c включён, а не собирается отдельно.
 sed -i.bak -e 's/^void setup_enter(void) {/__attribute__((weak)) void setup_enter(void) {/' \

@@ -226,11 +226,11 @@ static void scan_dir(const char *dir, const char *ext, int kind)
 {
     DIR *d = opendir(dir);
     struct dirent *e;
-    char *names[64];
+    char *names[1024];
     int n = 0, i;
 
     if (!d) return;
-    while ((e = readdir(d)) && n < 64)
+    while ((e = readdir(d)) && n < 1024)
         if (has_ext(e->d_name, ext) && strlen(e->d_name) < 28) names[n++] = strdup(e->d_name);
     closedir(d);
     qsort(names, (size_t)n, sizeof names[0], cmp_name);
@@ -259,6 +259,13 @@ static void sd_scan(void)
  * образ: дискету дописывает эмулятор (bh_hdd_newdisk), а в fdd/ карты кладётся NNNN.fdd из E5h
  * (1640 секторов), чтобы её видел и виртуальный дисковод. */
 int (*bh_hdd_newdisk)(const uint8_t *label, int len);
+
+/* Хранилище KV - настоящий kv_store.c в папке «карты». */
+#include "kv_store.h"
+static const char *kv_root(void) { static char p[600]; snprintf(p, sizeof p, "%s/kv", sd_dir); return p; }
+int rev5_kv_read(const char *n, uint8_t *b) { return sd_dir[0] ? kv_read(kv_root(), n, b) : -5; }
+int rev5_kv_write(const char *n, const uint8_t *b, int l) { return sd_dir[0] ? kv_write(kv_root(), n, b, l) : -5; }
+int rev5_kv_del(const char *n) { return sd_dir[0] ? kv_del(kv_root(), n) : -5; }
 
 int rev5_newdisk(const uint8_t *label, int len)
 {

@@ -1,6 +1,7 @@
 /* Канал «Вектор» <-> ESP: модем или кадры настроек. Протокол — vchan.h. */
 
 #include "vchan.h"
+#include "kv_store.h"
 #include "board.h"
 #include "combo.h"
 #include "modem.h"
@@ -33,7 +34,8 @@ static int      fresh = 1;              /* очистка была, VCHAN_CL е�
 static int      held;                   /* сколько знаков VCHAN_CL уже совпало */
 
 static void tn_free(void);
-void vchan_reset(void) { st = R_SYNC; frames = 0; fresh = 1; held = 0; cand = 3; bqn = -1; tn_free(); }
+static void kv_free(void);
+void vchan_reset(void) { kv_free(); st = R_SYNC; frames = 0; fresh = 1; held = 0; cand = 3; bqn = -1; tn_free(); }
 int  vchan_frames(void) { return frames; }
 
 static void tx_put(uint8_t b)
@@ -69,6 +71,8 @@ __attribute__((weak)) int rev5_wifi_apply(void) { return -1; }
 __attribute__((weak)) int rev5_dav_apply(void) { return -1; }
 __attribute__((weak)) int rev5_key_apply(void) { return -1; }
 __attribute__((weak)) int rev5_newdisk(const uint8_t *label, int len) { (void)label; (void)len; return -5; }
+__attribute__((weak)) int rev5_vdisk_set(int n) { (void)n; return -5; }
+__attribute__((weak)) int rev5_vdisk_get(void) { return -5; }
 __attribute__((weak)) int clock_time_bytes(uint8_t out[7]) { (void)out; return 0; }
 __attribute__((weak)) int rev5_pcm_tone(int right) { (void)right; return -1; }
 __attribute__((weak)) int rev5_file_name(int kind, int i, char *out, int max)
@@ -84,6 +88,9 @@ __attribute__((weak)) void setup_leave(void) {}
 /* Машина грузится без АР2 (BOOTQ, k = 0), а образ настройки еще в квазидиске —
  * прошлая настройка не дошла до выхода: вернуть квазидиск, машину не трогать. */
 __attribute__((weak)) void setup_abort(void) {}
+__attribute__((weak)) int rev5_kv_read(const char *name, uint8_t *buf) { (void)name; (void)buf; return -5; }
+__attribute__((weak)) int rev5_kv_write(const char *name, const uint8_t *buf, int n) { (void)name; (void)buf; (void)n; return -5; }
+__attribute__((weak)) int rev5_kv_del(const char *name) { (void)name; return -5; }
 static int rev5_present(void) { return rev5_num_get(0) >= 0; }
 
 static void fields(const board_settings_t *s, uint8_t f[VF_COUNT])
@@ -403,6 +410,71 @@ static int boot_query(uint8_t keys, uint8_t k, int short_q)
     return r;
 }
 
+/* Хранилище «ключ - значение» (KV, vchan.h). Открытое значение — в куче, пока канал в кадрах. */
+static uint8_t *kv_buf;
+static int      kv_len, kv_mode;                /* kv_mode: 0 — ничего, 1 — OPEN, 2 — NEW */
+static char     kv_key[KV_NAME + 1];
+
+static void kv_free(void) { free(kv_buf); kv_buf = 0; kv_len = kv_mode = 0; }
+
+static void kv_err(int rc)
+{
+    reply(rc == KV_ENONE ? VS_NOKEY : rc == KV_EIO ? VS_IO : rc == -5 ? VS_NOHDD : rc == -6 ? VS_BUSY : VS_VALUE, 0, 0);
+}
+
+static void kv(void)
+{
+    char key[KV_NAME + 1];
+    uint8_t r[2];
+    int a, i, n, rc;
+    unsigned sum = 0;
+
+    if (!rev5_present()) { reply(VS_OP, 0, 0); return; }
+    a = len ? data[0] : 255;
+    if (a > 5 || (a == 1 && len != 3) || (a == 3 && len < 2) || (a == 4 && len != 5)) { reply(VS_LEN, 0, 0); return; }
+    if (a == 0 || a == 2 || a == 5) {
+        kv_free();
+        if (kv_name((const char *)data + 1, len - 1, key) != 0) { reply(VS_VALUE, 0, 0); return; }
+        if (a == 5) { rc = rev5_kv_del(key); if (rc < 0) kv_err(rc); else reply(VS_OK, 0, 0); return; }
+        if (!(kv_buf = malloc(KV_MAX))) { reply(VS_BUSY, 0, 0); return; }
+        if (a == 0) {
+            rc = rev5_kv_read(key, kv_buf);
+            if (rc < 0) { kv_free(); kv_err(rc); return; }
+            kv_len = rc; kv_mode = 1;
+            r[0] = (uint8_t)rc; r[1] = (uint8_t)(rc >> 8);
+            reply(VS_OK, r, 2);
+            return;
+        }
+        memcpy(kv_key, key, sizeof kv_key);
+        kv_mode = 2;
+        reply(VS_OK, 0, 0);
+        return;
+    }
+    if (kv_mode != (a == 1 ? 1 : 2)) { reply(VS_VALUE, 0, 0); return; }
+    if (a == 1) {
+        i = data[1] | data[2] << 8;
+        n = i < kv_len ? kv_len - i : 0;
+        if (n > VCHAN_MAX - 1) n = VCHAN_MAX - 1;
+        reply(VS_OK, n ? kv_buf + i : 0, n);
+        return;
+    }
+    if (a == 3) {
+        if (kv_len + len - 1 > KV_MAX) { reply(VS_FULL, 0, 0); return; }
+        memcpy(kv_buf + kv_len, data + 1, (size_t)(len - 1));
+        kv_len += len - 1;
+        reply(VS_OK, 0, 0);
+        return;
+    }
+    for (i = 0; i < kv_len; i++) sum += kv_buf[i];
+    if ((data[1] | data[2] << 8) != kv_len || (unsigned)(data[3] | data[4] << 8) != (sum & 0xFFFF)) {
+        reply(VS_SUM, 0, 0);
+        return;
+    }
+    rc = rev5_kv_write(kv_key, kv_buf, kv_len);
+    kv_free();
+    if (rc < 0) kv_err(rc); else reply(VS_OK, 0, 0);
+}
+
 static void handle(void)
 {
     board_settings_t s;
@@ -505,6 +577,23 @@ static void handle(void)
         else reply(n == -2 ? VS_FULL : n == -3 ? VS_EXISTS : n == -4 ? VS_IO : n == -6 ? VS_BUSY : VS_NOHDD, 0, 0);
         return;
     }
+    case VOP_VDISK: {
+        uint8_t r[2];
+        int n;
+
+        if (!rev5_present()) { reply(VS_OP, 0, 0); return; }
+        if (len != 0 && len != 2) { reply(VS_LEN, 0, 0); return; }
+        n = len ? rev5_vdisk_set(data[0] | data[1] << 8) : 0;
+        if (n >= 0) n = rev5_vdisk_get();
+        if (n < 0) { reply(n == -5 ? VS_NOHDD : n == -6 ? VS_BUSY : VS_VALUE, 0, 0); return; }
+        r[0] = (uint8_t)(n & 0xFF);
+        r[1] = (uint8_t)(n >> 8);
+        reply(VS_OK, r, 2);
+        return;
+    }
+    case VOP_KV:
+        kv();
+        return;
     case VOP_TIME: {
         uint8_t r[7];
 

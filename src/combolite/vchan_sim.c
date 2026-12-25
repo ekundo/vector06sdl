@@ -159,7 +159,7 @@ int sim_rev5;
 int sim_setup_enters, sim_setup_leaves;
 static int  r5n[7] = { 0, 0, 0, 0, 0, 0, 0 };         /* kd_vvod, kd_save (маски дисков), vfd_letter, dav_on, mouse_off, lang, pcm_off */
 static char r5s[4][32] = { "", "", "", "" };
-static char r5l[5][64][32];                      /* списки: 0 — .edd, 1 — .fdd, 2 — сети Wi-Fi, 3 — файлы клавиш, 4 — часовые пояса */
+static char r5l[5][1024][32];                    /* списки: 0 — .edd, 1 — .fdd, 2 — сети Wi-Fi, 3 — файлы клавиш, 4 — часовые пояса */
 static int  r5c[5];
 static char sim_tz[32];                          /* метка часового пояса (STRGET/STRSET 18) */
 static char kfile[BD_FILES][32] = { "TEST.COM" };  /* слоты файлов клавиш: STRGET/STRSET 13.. */
@@ -178,7 +178,7 @@ void sim_r5_clear(void) { r5c[0] = r5c[1] = r5c[2] = r5c[3] = r5c[4] = 0; sim_tz
 const char *sim_r5_tz(void) { return sim_tz; }
 void sim_r5_settz(const char *s) { snprintf(sim_tz, sizeof sim_tz, "%s", s); }
 const char *sim_kfile(int i) { return kfile[i]; }
-void sim_r5_list(int kind, const char *name) { if (r5c[kind] < 64) snprintf(r5l[kind][r5c[kind]++], 32, "%s", name); }
+void sim_r5_list(int kind, const char *name) { if (r5c[kind] < 1024) snprintf(r5l[kind][r5c[kind]++], 32, "%s", name); }
 int  sim_r5_num(int id) { return r5n[id]; }
 void sim_r5_setnum(int id, int v) { r5n[id] = v; }
 const char *sim_r5_str(int id) { return r5s[id]; }
@@ -306,6 +306,18 @@ int rev5_wifi_apply(void)
     memcpy(sim_wifi_pass, wf_pass, sizeof sim_wifi_pass);
     wf_have = 0; wf_plen = 0; wf_pass[0] = 0;
     sim_wifi_applies++;
+    return 0;
+}
+/* VDISK: дискеты винта — образы fdd/ по алфавиту, как у платы (rev5_file_name kind 1) */
+int rev5_vdisk_set(int n)
+{
+    if (n < 1 || n > r5c[1]) return -1;
+    return rev5_str_set(3, r5l[1][n - 1], (int)strlen(r5l[1][n - 1]));
+}
+int rev5_vdisk_get(void)
+{
+    int i;
+    for (i = 0; i < r5c[1]; i++) if (r5s[3][0] && !strcmp(r5s[3], r5l[1][i])) return i + 1;
     return 0;
 }
 int rev5_file_count(int kind) { return sim_rev5 ? r5c[kind] : -1; }
